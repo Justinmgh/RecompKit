@@ -76,6 +76,17 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
+    // Make the shared Documents folder discoverable even on a fresh install.
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if(documents){
+        NSURL *instructions=[documents URLByAppendingPathComponent:@"SDK-IMPORT.txt"];
+        if(![NSFileManager.defaultManager fileExistsAtPath:instructions.path]){
+            NSError *error=nil;
+            if(![@"Place the entire authorized iPhoneOS SDK folder here, named SDK. SDKSettings.json must be directly inside SDK. Then tap Load SDK from RecompKit folder in the app.\n" writeToURL:instructions atomically:YES encoding:NSUTF8StringEncoding error:&error]){
+                [self append:[NSString stringWithFormat:@"Cannot create SDK import instructions: %@",error.localizedDescription?:@"unknown error"]];
+            }
+        }
+    }
 }
 - (void)append:(NSString *)line {self.log.text=[self.log.text stringByAppendingFormat:@"%@\n",line];[self.log scrollRangeToVisible:NSMakeRange(self.log.text.length,0)];}
 - (void)acceptSDK:(NSURL *)url local:(BOOL)local {
