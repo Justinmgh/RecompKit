@@ -91,6 +91,51 @@ class ArchiveWriterTests(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertNotEqual(self.build([data]),0)
                 self.assertFalse(self.out.exists())
+    def test_nonindexed_symbol_names_are_validated(self):
+        for kind in (0x0e,0x01,0xe0):
+            valid=object_file([('_export',0x0f,0),('_other',kind,0)])
+            for corrupt in ('offset','unterminated'):
+                bad=bytearray(valid)
+                if corrupt=='offset':
+                    struct.pack_into('<I',bad,96,0xffffffff)
+                else:
+                    bad[-1]=88
+                with self.subTest(kind=kind,corrupt=corrupt):
+                    self.assertNotEqual(self.build([bad]),0)
+                    self.assertFalse(self.out.exists())
+    def test_unnamed_local_and_debug_symbols(self):
+        data=bytearray(object_file([('_export',0x0f,0),('_local',0x0e,0),('_debug',0xe0,0)]))
+        struct.pack_into('<I',data,96,0)
+        struct.pack_into('<I',data,112,0)
+        self.assertEqual(self.build([data]),0)
+    def test_valid_indirect_alias(self):
+        data=object_file([('_alias',0x0b,8),('_target',0x0f,0)])
+        self.assertEqual(self.build([data]),0)
+        _,table=parse_archive(self.out.read_bytes())[8]
+        self.assertEqual(struct.unpack_from('<I',table)[0],16)
+        self.assertIn(b'_alias\0',table)
+    def test_invalid_indirect_alias_target(self):
+        for kind in (0x0a,0x0b):
+            for value in (0,0xffffffff,0x100000008,16):
+                data=object_file([('_alias',kind,value),('_target',0x0f,0)])
+                if value==16:
+                    # All symbol names remain valid; only the alias target is unterminated.
+                    data=bytearray(data+b'trailing')
+                    struct.pack_into('<I',data,76,24)
+                with self.subTest(kind=kind,value=value):
+                    self.assertNotEqual(self.build([data]),0)
+                    self.assertFalse(self.out.exists())
+    def test_symbol_free_object_without_symtab(self):
+        data=struct.pack('<8I',0xfeedfacf,0x100000c,0,1,1,24,0,0)+struct.pack('<6I',0x32,24,2,0x100000,0x120200,0)
+        self.assertEqual(self.build([data]),0)
+        members=parse_archive(self.out.read_bytes())
+        self.assertEqual(struct.unpack_from('<II',members[8][1]),(0,0))
+        self.assertEqual(len(members),2)
+        self.assertEqual(members[next(o for o in members if o!=8)][1][:len(data)],data)
+    def test_empty_symtab_zero_offsets(self):
+        data=bytearray(object_file([]))[:80]
+        struct.pack_into('<4I',data,64,0,0,0,0)
+        self.assertEqual(self.build([data]),0)
     def test_empty_and_existing_output(self):
         self.assertNotEqual(self.build([]),0)
         self.out.write_bytes(b'preserve')
