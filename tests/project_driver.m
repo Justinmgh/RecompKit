@@ -1,6 +1,8 @@
 #import "rk_project.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static void check(BOOL condition,const char *label){
     if(!condition){fprintf(stderr,"FAIL: %s\n",label);exit(1);}
@@ -114,6 +116,23 @@ int main(void){
             check(![fm fileExistsAtPath:pending.path]&&[fm fileExistsAtPath:unrelated.path]&&[fm fileExistsAtPath:pendingFile.path]&&
                   [fm fileExistsAtPath:pendingLink.path]&&[fm fileExistsAtPath:source.path],"recovery is scoped");
             check(RKPrepareObjectCache(cache,&removed)&&removed==0,"recovery idempotent");
+            // A store must not scavenge another staging directory. Preparation does.
+            check([fm createDirectoryAtURL:pending withIntermediateDirectories:NO attributes:nil error:NULL],"create pending before store");
+            check(RKStoreObject(cache,k,obj)&&[fm fileExistsAtPath:pending.path],"store leaves staging alone");
+            check(RKPrepareObjectCache(cache,&removed)&&removed==1,"prepare owns staging cleanup");
+            // Reading directory names can succeed even when child lstat is denied.
+            if(geteuid()!=0){
+                NSURL *locked=[temp URLByAppendingPathComponent:@"locked-cache" isDirectory:YES];
+                check(RKPrepareObjectCache(locked,NULL),"create permission test cache");
+                NSURL *lockedPending=[locked URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+                check([fm createDirectoryAtURL:lockedPending withIntermediateDirectories:NO attributes:nil error:NULL],"create locked staging");
+                check(chmod(locked.path.fileSystemRepresentation,0600)==0,"remove search permission");
+                BOOL prepared=RKPrepareObjectCache(locked,NULL);
+                check(chmod(locked.path.fileSystemRepresentation,0700)==0,"restore search permission");
+                check(!prepared&&[fm fileExistsAtPath:lockedPending.path],"permission failure is not successful recovery");
+                check(RKPrepareObjectCache(locked,&removed)&&removed==1,"retry permission recovery");
+            }
+
             NSURL *retained=[temp URLByAppendingPathComponent:@"retained-after-recovery.o"];
             check(RKRestoreObject(cache,k,retained),"recover completed cache entry");
             check(!RKRestoreObject(cache,k,retained),"restore refuses existing destination");
