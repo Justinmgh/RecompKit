@@ -30,10 +30,10 @@ Use a persistent filesystem; avoid paths with spaces for upstream Makefile compa
 
     ./scripts/package-linux.sh /path/to/iPhoneOS.sdk /path/to/ios-compiler
 
-Output: dist/RecompKit-0.2.1-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Import your authorized SDK folder via Files on iPad (test provider access and symlinks). No game data or certificates are included.
+Output: dist/RecompKit-0.2.1-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Copy your authorized entire SDK folder to Files > On My iPad > RecompKit > SDK (aliases: iPhoneOS-SDK, iPhoneOS.sdk). Tap **Load SDK from RecompKit folder** in build 4. This uses the SDK in place and bypasses the document picker. SDKSettings.json must be directly inside the folder. Browse SDK folder remains optional. No game data or certificates are included.
 
 ## One-pass device acceptance checklist
-1. Install bootstrap IPA, launch with JIT off; import the local iPhoneOS SDK.
+1. Install bootstrap IPA, launch with JIT off; confirm the title shows build 4. Copy the SDK into RecompKit’s Documents folder in Files and tap Load SDK from RecompKit folder. Check the log for SDK selected.
 2. Enable airplane mode, keep app foreground, tap Run complete offline build suite.
 3. On success export LocalTest.ipa and diagnostics. Sign/install using Feather. Launch and verify **Compiled locally: 84** (cold build was 42; the incremental build changed one source).
 4. On failure export diagnostics, even if IPA creation failed. If the process crashes, retrieve the newest Documents/Builds folder report.json/build.log via Files. Do not retry immediately if a linker failure occurred; restart the app.
