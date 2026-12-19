@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$(realpath "${1:?Usage: bootstrap-linux.sh /path/to/iPhoneOS.sdk}")"
 WORK="${RK_WORK_DIR:-$ROOT/.work}"
 PIN=68c641b8a7463012ed04e6ca486a3bbdf10d23e9
-for tool in git python3 clang clang++ cmake ninja ld64.lld lld curl tar make; do
+for tool in git python3 clang clang++ llvm-ar cmake ninja ld64.lld lld curl tar make; do
   command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 2; }
 done
 test -f "$SDK/SDKSettings.json" && test -f "$SDK/System/Library/Frameworks/UIKit.framework/UIKit.tbd"
