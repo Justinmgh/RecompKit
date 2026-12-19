@@ -46,5 +46,6 @@
 
 ## v0.5.0 build 7 — source validation
 - Linux suite: 44/44 tests passed, including synthetic indexed archive symbol and member offset tests, deterministic output, malformed inputs and output preservation; host-native 260-source example linked with two host archives and returned 3072; source library and ordered targets returned 108; intentional failure fixture built after fixing the final source and returned 84. Host-only example tests use the host ar and cannot establish actual iOS linking.
+- After Copilot review: 50/50 Linux tests passed, including validation of every symbol name, 64-bit indirect alias target bounds and termination, symbol-free objects without LC_SYMTAB, and empty symbol tables. Actual macOS and iPad build validation remains pending.
 - New macOS preflight generates real ARM64 iOS objects, produces archives with the exact portable writer, compares deterministic outputs, and links both a multi-member archive and dependent archives using Apple's device linker. New Foundation loader tests check product types and source targets. Apple runner and iPad validation are pending.
 - Device self-test gains an isolated 8-byte cache eviction/clear check. No real user cache data is altered by this test.
