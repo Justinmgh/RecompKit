@@ -1,7 +1,7 @@
 # Milestones
 0. Verify embedded LLVM and license; pin dependency.
-1. Device bootstrap, SDK folder access, offline two-source build, Mach-O, exported IPA, signed launch.
-2. Manifest v1: explicit compiler/link arguments, source dependencies, safe paths, deterministic output; no arbitrary shell actions.
+1. **Passed (2026-12-19, v0.2.1 build 4):** device bootstrap, direct local SDK folder access, four-language build, Mach-O, exported IPA, signed launch confirmed by tester. 14/14 suite steps passed in 1.54 s. Airplane-mode/JIT-toggle state was not independently recorded.
+2. **Next — Manifest v1:** explicit compiler/link arguments, source dependencies, safe paths, deterministic output; no arbitrary shell actions.
 3. Repeat builds, content-addressed object cache keyed by source/preprocessed headers, flags, SDK and compiler; atomic cache writes and interruption recovery.
 4. Measure RSS, thermal state, duration and disk use. The current upstream wrapper explicitly disallows concurrent calls, so start serial; only enable parallel compiler contexts after isolation/reentrancy is demonstrated.
 5. Prebuild reusable authorized iOS libraries: SDL3, glslang, SPIRV-Tools, FFmpeg and others; import MoltenVK framework. No game files bundled.
@@ -11,7 +11,7 @@
 9. iPhone tests, UI polish, profiling, distribution and source/license review.
 
 ## Stop/go criteria
-Do not advance past milestone 1 without a successfully installed device-generated IPA. Do not promise parallel builds or background operation until proven. SDK import is a real risk: provider access, headers, symlinks, version, runtime stubs and license terms. A runtime may require compiler-rt builtins later. LLD recovery may require app restart. No JIT is necessary for generating files; JIT execution is out of scope. Signing is a separate step, not a bypass.
+Milestone 1's installed device-generated IPA gate is satisfied for the tested iPad and sample. Do not generalize to other devices, SDKs or projects without testing. Do not promise parallel builds or background operation until proven. SDK import is a real risk: provider access, headers, symlinks, version, runtime stubs and license terms. A runtime may require compiler-rt builtins later. LLD recovery may require app restart. No JIT is necessary for generating files; JIT execution is out of scope. Signing is a separate step, not a bypass.
 
 ## Batched test strategy (v0.2)
 The first installable bootstrap should verify compilation of four language modes, expected diagnostic failure, serial recovery, two linker invocations, object reuse, SHA-256, structural device-Mach-O validation, final IPA packaging, export and installation in one pass. Stop on failure to avoid unsafe use of a poisoned compiler/linker. Reports are checkpointed per step so a crash can identify the last active operation. The cold executable is not separately installed; the final installed 84 result demonstrates integration. Future builds should group independent non-risky features, isolate regressions via step-level logs and avoid repeated cloud LLVM re-builds by persisting the upstream build directory.
