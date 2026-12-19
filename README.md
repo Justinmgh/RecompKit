@@ -1,8 +1,8 @@
-# RecompKit — v0.3.0 project builder prototype
+# RecompKit — v0.4.0 project builder prototype
 Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. The first end-to-end device build was verified on an iPad on 2026-12-19 (build 4): all 14 build-suite steps passed, the exported IPA was structurally checked, and the tester confirmed successful installation and launch with the expected result. The sample took 1.54 seconds; this is not a benchmark for a large project.
 
-## Project builder (v0.3.0 — validated on device with the Example project)
-Copy your own source folder into RecompKit > Projects, add a declarative recompkit.json, load the SDK and tap Build project…. The bundled Example is created without overwriting user files. Compilation is serial; completed objects are cached across launches using preprocessed content and compiler/settings identity. Rerun interrupted builds to reuse completed objects. See [manifest guide and device acceptance](docs/MANIFEST.md). No arbitrary shell execution or general CMake support yet.
+## Project builder (v0.4.0 — source milestone; device validation pending)
+Copy your own source folder into RecompKit > Projects, add a declarative recompkit.json, load the SDK and open Projects. The bundled Example, LibraryExample and LargeExample are created without overwriting user files. v0.4.0 accepts ordered indexed ARM64 iOS static archives, shows process CPU/memory/disk samples, and adds a bounded LRU object cache with a clear action. See [Build 6 acceptance and static library guide](docs/BUILD6.md). Compilation is serial; completed objects are cached across launches using preprocessed content and compiler/settings identity. Rerun interrupted builds to reuse completed objects. See [manifest guide and device acceptance](docs/MANIFEST.md). A restricted host-side compile database converter prepares manifests; no arbitrary shell execution, archive creation on device, or general CMake execution yet.
 
 Device test on 2026-12-19: cold build 1.048 s (0 hits, 4 misses, 4 writes); warm build ~0.603 s (4 hits); header edit ~0.641 s (3 hits, 1 miss), and the tester confirmed the resulting app displayed the expected 96. Durations for warm/edit runs are sums of rounded log stages. These are sample results, not large-project benchmarks. Interruption recovery remains to be tested on-device.
 
@@ -35,10 +35,10 @@ Use a persistent filesystem; avoid paths with spaces for upstream Makefile compa
 
     ./scripts/package-linux.sh /path/to/iPhoneOS.sdk /path/to/ios-compiler
 
-Output: dist/RecompKit-0.3.0-build5-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Copy your authorized entire SDK folder to Files > On My iPad > RecompKit > SDK (aliases: iPhoneOS-SDK, iPhoneOS.sdk). Tap **Load SDK from RecompKit folder** in build 5. This uses the SDK in place and bypasses the document picker. SDKSettings.json must be directly inside the folder. Browse SDK folder remains optional. No game data or certificates are included.
+Output: dist/RecompKit-0.4.0-build6-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Copy your authorized entire SDK folder to Files > On My iPad > RecompKit > SDK (aliases: iPhoneOS-SDK, iPhoneOS.sdk). Tap **Load SDK from RecompKit folder** in build 6. This uses the SDK in place and bypasses the document picker. SDKSettings.json must be directly inside the folder. Browse SDK folder remains optional. No game data or certificates are included.
 
 ## One-pass device acceptance checklist
-1. Install bootstrap IPA, launch with JIT off; confirm the title shows build 5. Copy the SDK into RecompKit’s Documents folder in Files and tap Load SDK from RecompKit folder. Check the log for SDK selected.
+1. Install bootstrap IPA, launch with JIT off; confirm the title shows build 6. Copy the SDK into RecompKit’s Documents folder in Files and tap Load SDK from RecompKit folder. Check the log for SDK selected.
 2. Enable airplane mode, keep app foreground, tap Run compiler self-test.
 3. On success export LocalTest.ipa and diagnostics. Sign/install using Feather. Launch and verify **Compiled locally: 84** (cold build was 42; the incremental build changed one source).
 4. On failure export diagnostics, even if IPA creation failed. If the process crashes, retrieve the newest Documents/Builds folder report.json/build.log via Files. Do not retry immediately if a linker failure occurred; restart the app.
