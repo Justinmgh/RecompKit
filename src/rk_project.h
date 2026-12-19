@@ -12,4 +12,6 @@ NSString *RKCacheKey(NSArray<NSString *> *parts);
 // the object and its SHA-256 are both complete. Missing/corrupt entries miss.
 BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination);
 BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object);
+// Same operation with an explicit object-data budget, for small capacity tests.
+BOOL RKStoreObjectWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
 BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
