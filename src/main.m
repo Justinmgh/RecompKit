@@ -3,6 +3,7 @@
 #include "ioscc.h"
 #include "rk_zip.h"
 #include "rk_macho.h"
+#import "rk_sdk.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -46,11 +47,11 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     return saveReport(report,url)?rc:126;
 }
 @interface RKController : UIViewController <UIDocumentPickerDelegate>
-@property(nonatomic,strong) UIButton *selectButton,*buildButton,*exportButton,*diagnosticsButton;
+@property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*exportButton,*diagnosticsButton;
 @property(nonatomic,strong) UITextView *log;
 @property(nonatomic,strong) NSURL *selectedSDK,*ipa,*lastReport,*lastLog;
 @property(nonatomic,strong) NSString *sdkVersion;
-@property(nonatomic) BOOL busy;
+@property(nonatomic) BOOL busy,sdkIsLocal;
 @end
 @implementation RKController
 - (UIButton *)button:(NSString *)title action:(SEL)action {
@@ -62,53 +63,74 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)viewDidLoad {
     [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
-    self.title=@"RecompKit";
-    self.selectButton=[self button:@"1. Import SDK folder" action:@selector(pick)];
+    self.title=[NSString stringWithFormat:@"RecompKit • build %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"?"];
+    self.localSDKButton=[self button:@"1. Load SDK from RecompKit folder" action:@selector(loadLocalSDK)];
+    self.selectButton=[self button:@"Browse SDK folder (optional)" action:@selector(pick)];
     self.buildButton=[self button:@"2. Run complete offline build suite" action:@selector(start)];
     self.exportButton=[self button:@"3. Export IPA" action:@selector(exportIPA)];
     self.diagnosticsButton=[self button:@"Export diagnostics" action:@selector(exportDiagnostics)];
     self.buildButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
     self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
-    self.log.text=@"Native compiler prototype — no JIT. Select a personally authorized iPhoneOS SDK folder. Runs C, C++20, Objective-C and Objective-C++ plus cold/incremental link and a deliberate compiler error. Export the final IPA and sign it with your normal installer.\n";
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.selectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.log]];
+    self.log.text=@"Copy your personally authorized iPhoneOS SDK folder to Files > On My iPad > RecompKit > SDK. Then tap Load SDK from RecompKit folder. The SDK is used in place, without another copy. You can also try Browse SDK folder. The build suite runs offline without JIT.\n";
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.log]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
 }
 - (void)append:(NSString *)line {self.log.text=[self.log.text stringByAppendingFormat:@"%@\n",line];[self.log scrollRangeToVisible:NSMakeRange(self.log.text.length,0)];}
+- (void)acceptSDK:(NSURL *)url local:(BOOL)local {
+    self.selectedSDK=nil;self.sdkVersion=nil;self.buildButton.enabled=NO;
+    if (!url) {[self append:@"No SDK selected."];return;}
+    [self append:[NSString stringWithFormat:@"Checking %@: %@",local?@"local SDK":@"selected SDK",url.lastPathComponent]];
+    BOOL scoped=!local&&[url startAccessingSecurityScopedResource];
+    NSString *diagnostic=nil;
+    NSString *version=RKSDKVersion(url,&diagnostic);
+    if(scoped)[url stopAccessingSecurityScopedResource];
+    if(!version){[self append:diagnostic?:@"SDK validation failed."];return;}
+    self.selectedSDK=url;self.sdkVersion=version;self.sdkIsLocal=local;
+    self.buildButton.enabled=YES;
+    [self append:[NSString stringWithFormat:@"SDK selected: %@ (%@). Ready for offline build.",version,local?@"local Documents":@"document picker"]];
+}
+- (void)loadLocalSDK {
+    if(self.busy)return;
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *sdk=RKLocalSDKURL(documents);
+    if(!sdk){
+        self.selectedSDK=nil;self.sdkVersion=nil;self.buildButton.enabled=NO;
+        [self append:@"SDK folder not found. In Files > On My iPad > RecompKit, place the complete SDK under the name SDK (also accepted: iPhoneOS-SDK, iPhoneOS.sdk). SDKSettings.json must be directly inside it."];
+        return;
+    }
+    [self acceptSDK:sdk local:YES];
+}
 - (void)pick {
-    UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];p.delegate=self;[self presentViewController:p animated:YES completion:nil];
+    if(self.busy)return;
+    [self append:@"Opening system folder picker…"];
+    UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeDirectory] asCopy:NO];p.delegate=self;[self presentViewController:p animated:YES completion:nil];
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *url=urls.firstObject;if(!url)return;
-    BOOL scoped=[url startAccessingSecurityScopedResource];NSError *err=nil;
-    NSData *data=[NSData dataWithContentsOfURL:[url URLByAppendingPathComponent:@"SDKSettings.json"] options:0 error:&err];
-    NSDictionary *settings=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:&err]:nil;
-    NSString *version=[settings isKindOfClass:NSDictionary.class]?settings[@"Version"]:nil;
-    NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]+(\\.[0-9]+){1,2}$" options:0 error:nil];
-    BOOL valid=[version isKindOfClass:NSString.class]&&[regex numberOfMatchesInString:version options:0 range:NSMakeRange(0,version.length)]==1;
-    valid=valid&&version.integerValue>=16&&[[NSFileManager defaultManager] fileExistsAtPath:[[url URLByAppendingPathComponent:@"System/Library/Frameworks/UIKit.framework/UIKit.tbd"] path]];
-    if(scoped)[url stopAccessingSecurityScopedResource];
-    if(!valid){[self append:@"Invalid SDK: SDKSettings.json and UIKit.tbd required."];return;}
-    self.selectedSDK=url;self.sdkVersion=version;self.buildButton.enabled=YES;[self append:[NSString stringWithFormat:@"SDK selected: %@",version]];
+    [self append:@"Folder picker returned a selection."];
+    [self acceptSDK:urls.firstObject local:NO];
+}
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    [self append:@"Folder picker cancelled. Try loading from the RecompKit folder instead."];
 }
 - (void)start {
     if(self.busy||!self.selectedSDK)return;
-    self.busy=YES;self.selectButton.enabled=NO;self.buildButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
+    self.busy=YES;self.selectButton.enabled=NO;self.localSDKButton.enabled=NO;self.buildButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
     [self append:@"Starting sequential compiler on a dedicated 16 MiB stack…"];
     NSThread *t=[[NSThread alloc] initWithTarget:self selector:@selector(runBuild) object:nil];t.stackSize=16*1024*1024;[t start];
 }
 - (void)runBuild {
  @autoreleasepool {
     NSURL *sdk=self.selectedSDK;
-    BOOL scoped=[sdk startAccessingSecurityScopedResource];
+    BOOL scoped=!self.sdkIsLocal&&[sdk startAccessingSecurityScopedResource];
     NSURL *root=[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:[@"Builds/" stringByAppendingString:NSUUID.UUID.UUIDString]];
     NSFileManager *fm=NSFileManager.defaultManager; NSError *error=nil;
     NSString *result=nil;NSURL *ipa=nil;int saved=-1, fd=-1;
     NSURL *logURL=[root URLByAppendingPathComponent:@"build.log"];
     NSURL *reportURL=[root URLByAppendingPathComponent:@"report.json"];
     NSProcessInfo *pi=NSProcessInfo.processInfo;
-    NSMutableDictionary *report=[@{@"schema":@1,@"recompkit":@"0.2.1",@"sdk":self.sdkVersion?:@"unknown",
+    NSMutableDictionary *report=[@{@"schema":@1,@"recompkit":@"0.2.1",@"sdk":self.sdkVersion?:@"unknown",@"sdk_source":self.sdkIsLocal?@"local_documents":@"document_picker",@"app_build":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown",
        @"compiler":([NSString stringWithUTF8String:ioscc_version()?:"unknown"]?:@"unknown"),@"os":pi.operatingSystemVersionString,@"physical_memory_bytes":@(pi.physicalMemory),
        @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",
        @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
@@ -133,7 +155,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         int rc=stage(@"SDK and compiler resource preflight",report,reportURL,^int{
            for(NSString *path in @[[sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks/UIKit.framework/UIKit.tbd"],
                [resourceDir stringByAppendingPathComponent:@"include/stddef.h"],[resources stringByAppendingPathComponent:@"fixtures/math.cpp"]])
-             if(![fm isReadableFileAtPath:path])return 2;
+             if(![fm isReadableFileAtPath:path]){fprintf(stderr,"Unreadable preflight path: %s\n",path.fileSystemRepresentation);return 2;}
            return 0;
         });
         if(!rc)rc=stage(@"Expected syntax-error diagnostic",report,reportURL,^int{
@@ -200,7 +222,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     if(scoped)[sdk stopAccessingSecurityScopedResource];
     NSString *diagnostics=[NSString stringWithContentsOfURL:logURL encoding:NSUTF8StringEncoding error:nil]?:@"";
     if(diagnostics.length>12000)diagnostics=[diagnostics substringFromIndex:diagnostics.length-12000];
-    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.selectButton.enabled=YES;self.buildButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
+    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
  }
 }
 - (void)exportDiagnostics {
