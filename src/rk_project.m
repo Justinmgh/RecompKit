@@ -153,6 +153,9 @@ BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
     return YES;
 }
 BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object) {
+    return RKStoreObjectWithBudget(cache,key,object,512ull*1024*1024);
+}
+BOOL RKStoreObjectWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget) {
     NSURL *entry=Entry(cache,key);
     if(!entry)return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -160,29 +163,31 @@ BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object) {
     NSNumber *size=nil;
     if(![object getResourceValue:&size forKey:NSURLFileSizeKey error:NULL]||!size.unsignedLongLongValue||
        size.unsignedLongLongValue>64ull*1024*1024)return NO;
-    // Limit cache to 512 MiB of object data. Never remove user project content.
+    // Budget the final object bytes, excluding the entry being repaired.
+    // Remove that entry before staging, so replacement does not exceed the budget.
     uint64_t used=0;NSArray *children=[fm contentsOfDirectoryAtURL:cache includingPropertiesForKeys:nil options:0 error:NULL];
     if(!children)return NO;
     for(NSURL *child in children){
         if([child.lastPathComponent hasPrefix:@".pending-"]){[fm removeItemAtURL:child error:NULL];continue;}
+        if([child.lastPathComponent isEqualToString:key])continue;
         if(!RKProjectChild(cache,child.lastPathComponent,YES))continue;
         NSURL *candidate=RKProjectChild(child,@"object.o",NO);
         NSNumber *bytes=nil;
-        if([candidate getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL])used+=bytes.unsignedLongLongValue;
-        if(used>512ull*1024*1024)return NO;
+        if([candidate getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL]){
+            if(bytes.unsignedLongLongValue>budget-used)return NO;
+            used+=bytes.unsignedLongLongValue;
+        }
     }
-    if(used+size.unsignedLongLongValue>512ull*1024*1024)return NO;
+    if(size.unsignedLongLongValue>budget-used)return NO;
     NSString *hash=RKFileSHA256(object);
     if(!hash)return NO;
+    // The old entry is disposable cache data, never a project input.
+    if([fm fileExistsAtPath:entry.path] && ![fm removeItemAtURL:entry error:NULL])return NO;
     NSURL *tmp=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:nil error:NULL])return NO;
     BOOL ok=[fm copyItemAtURL:object toURL:[tmp URLByAppendingPathComponent:@"object.o"] error:NULL] &&
         [hash writeToURL:[tmp URLByAppendingPathComponent:@"sha256"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    if(ok){
-        // A bad existing entry is replaceable; callers invoke serially.
-        if([fm fileExistsAtPath:entry.path])ok=[fm removeItemAtURL:entry error:NULL];
-        if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
-    }
+    if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
     if(!ok)[fm removeItemAtURL:tmp error:NULL];
     return ok;
 }
