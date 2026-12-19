@@ -29,6 +29,12 @@ echo "Build identity $IDENTITY, iPhoneOS SDK $SDK_VERSION, host $(uname -m), job
 df -h "$WORK"
 # Diagnose application and SDK errors before the expensive LLVM build.
 echo "Preflight: application source and SDK compatibility"
+(
+  HOST_TEST="$(mktemp -d)"
+  trap 'rm -rf "$HOST_TEST"' EXIT
+  xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tests/sdk_driver.m" -framework Foundation -o "$HOST_TEST/sdk-test"
+  "$HOST_TEST/sdk-test"
+)
 "$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -fsyntax-only -I"$UP" -I"$ROOT/src" "$ROOT/src/main.m"
 "$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_macho.c"
 bash -n "$UP/build-recompkit.sh"
