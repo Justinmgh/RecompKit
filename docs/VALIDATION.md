@@ -20,3 +20,8 @@
 - The exported LocalTest.ipa was independently inspected: ZIP CRC passed, SHA-256 matched the report, Mach-O was ARM64/iOS device executable (platform 2, deployment target 16.0, SDK 18.2), and the code-signature load command was in bounds. This is structural inspection, not cryptographic signing verification.
 - The tester confirmed successful signing/installation and launch after being asked to verify the expected output "Compiled locally: 84". Device acceptance passed for this fixture. Actual airplane-mode and JIT-toggle state were not independently logged; operation without network or JIT must not be generalized solely from this report.
 - Scope: no arbitrary project import, general CMake support, persistent dependency-aware cache, parallel compiler contexts or unattended background builds have been demonstrated yet. The sample's timing is not a performance extrapolation to larger projects.
+
+## v0.3.0 build 5 — source changes, validation pending
+- Linux host regression suite passed all 14 tests, including the new C/C++ preprocessed example (84 → 96 after header edit) and versioned artifact reference check. All three modified shell scripts pass bash -n.
+- Added local-project manifest and persistent object cache tests (Foundation on macOS), plus Apple Clang device-SDK smoke tests for the preprocessed language modes. Configured to run before the expensive LLVM build. These checks and the embedded device project-builder path must pass before this milestone is considered validated.
+- Device acceptance procedure: docs/MANIFEST.md. Keep the existing known-good self-test, then test cold/warm builds and a header edit across app restarts. No large-project performance claims yet.
