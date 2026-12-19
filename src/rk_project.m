@@ -220,18 +220,28 @@ static NSArray<NSDictionary *> *CacheEntries(NSURL *cache,BOOL cleanPending,NSUI
     for(NSURL *child in children){
         NSString *name=child.lastPathComponent;
         if(cleanPending&&[name hasPrefix:@".pending-"]&&[[NSUUID alloc] initWithUUIDString:[name substringFromIndex:9]]){
-            // Only directories produced by the writer, never links or unrelated files.
-            if(!RKProjectChild(cache,name,YES))continue;
+            // Distinguish an I/O failure from a confirmed link or non-directory.
+            // A failed inspection must not report successful recovery.
+            struct stat pendingStat;
+            if(lstat(child.path.fileSystemRepresentation,&pendingStat)!=0)return nil;
+            if(!S_ISDIR(pendingStat.st_mode))continue;
             if(![fm removeItemAtURL:child error:NULL])return nil;
             if(removed)(*removed)++;
             continue;
         }
-        if(!Entry(cache,name)||!RKProjectChild(cache,name,YES))continue;
-        NSURL *object=RKProjectChild(child,@"object.o",NO);
-        NSNumber *bytes=nil;
-        if(object&&![object getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL])return nil;
-        NSDictionary *attrs=[fm attributesOfItemAtPath:child.path error:NULL];
-        [entries addObject:@{@"key":name,@"bytes":bytes?:@0,@"date":attrs[NSFileModificationDate]?:NSDate.distantPast}];
+        if(!Entry(cache,name))continue;
+        struct stat entryStat,objectStat;
+        if(lstat(child.path.fileSystemRepresentation,&entryStat)!=0)return nil;
+        if(!S_ISDIR(entryStat.st_mode))continue;
+        NSURL *object=[child URLByAppendingPathComponent:@"object.o"];
+        unsigned long long bytes=0;
+        if(lstat(object.path.fileSystemRepresentation,&objectStat)==0){
+            if(S_ISREG(objectStat.st_mode))bytes=(unsigned long long)objectStat.st_size;
+        }else if(errno!=ENOENT)return nil;
+        // Reuse directory metadata instead of another Foundation attributes lookup.
+        NSTimeInterval modified=(NSTimeInterval)entryStat.st_mtimespec.tv_sec+
+            (NSTimeInterval)entryStat.st_mtimespec.tv_nsec/1000000000.0;
+        [entries addObject:@{@"key":name,@"bytes":@(bytes),@"date":[NSDate dateWithTimeIntervalSince1970:modified]}];
     }
     return entries;
 }
@@ -272,7 +282,9 @@ static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long bu
     struct stat existing;
     BOOL replacing=lstat(entry.path.fileSystemRepresentation,&existing)==0;
     if(replacing?!S_ISDIR(existing.st_mode):errno!=ENOENT)return NO;
-    NSArray *entries=CacheEntries(cache,YES,NULL);
+    // Interrupted staging cleanup belongs to prepare or explicit serial clear,
+    // never to an individual store. Parallel writers are not supported.
+    NSArray *entries=CacheEntries(cache,NO,NULL);
     if(!entries)return NO;
     unsigned long long used=0;
     NSMutableArray *candidates=[NSMutableArray array];
