@@ -1,0 +1,24 @@
+import json,pathlib,subprocess,tempfile,unittest,sys
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+class BundledExamples(unittest.TestCase):
+    def test_library_and_large_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d);obj=root/'libfactor.o';archive=root/'libfactor.a'
+            subprocess.run(['cc','-c',str(ROOT/'examples/library/libfactor.c'),'-o',str(obj)],check=True)
+            subprocess.run(['ar','rcs',str(archive),str(obj)],check=True)
+            subprocess.run([sys.executable,str(ROOT/'scripts/prepare-examples.py'),str(root),str(archive)],check=True)
+            for folder,expected,count in [('project-library',b'108\n',4),('project-large',b'384\n',36)]:
+                p=root/folder;d=json.loads((p/'recompkit.json').read_text())
+                self.assertEqual(len(d['sources']),count)
+                main=p/'test.cpp';main.write_text('#include <cstdio>\nextern "C" int rk_answer();\nint main(){std::printf("%d\\n",rk_answer());}\n')
+                objects=[]
+                for name in d['sources']:
+                    if not name.endswith('.c'):continue
+                    o=p/(pathlib.Path(name).stem+'.o')
+                    subprocess.run(['cc','-std=c17','-c',str(p/name),'-o',str(o)],check=True)
+                    objects.append(str(o))
+                exe=p/'test'
+                subprocess.run(['c++','-std=c++20','-DRK_MULTIPLIER=12',str(main),str(p/'math.cpp'),*objects,
+                                *[str(p/lib) for lib in d.get('static_libraries',[])],'-o',str(exe)],check=True)
+                self.assertEqual(subprocess.check_output([exe]),expected)
+if __name__=='__main__':unittest.main()
