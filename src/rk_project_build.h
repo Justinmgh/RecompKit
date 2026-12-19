@@ -17,8 +17,8 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             [fm removeItemAtURL:old error:NULL];
     }
     NSURL *work=[fm.temporaryDirectory URLByAppendingPathComponent:[@"rk-build-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    NSURL *support=[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *cache=[support URLByAppendingPathComponent:@"RecompKit/ObjectCache-v1" isDirectory:YES];
+    NSURL *cache=RKObjectCacheURL();
+    report[@"cache_before"]=RKObjectCacheStats(cache);
     NSString *resources=NSBundle.mainBundle.resourcePath;
     NSString *clang=[resources stringByAppendingPathComponent:@"toolchain/bin/clang"];
     NSString *resourceDir=[resources stringByAppendingPathComponent:@"toolchain/lib/clang/22"];
@@ -36,6 +36,23 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             }
             compilerHash=RKFileSHA256(NSBundle.mainBundle.executableURL);
             if(!compilerHash){fprintf(stderr,"Cannot hash installed compiler binary.\n");return 2;}
+            return 0;
+        });
+        NSMutableArray<NSString *> *libraries=[NSMutableArray array];
+        NSMutableDictionary *libraryInfo=[NSMutableDictionary dictionary];
+        if(!rc&&[manifest[@"static_libraries"] count])rc=stage(@"Validate static libraries",report,reportURL,^int{
+            for(NSString *relative in manifest[@"static_libraries"]){
+                NSURL *library=RKProjectChild(project,relative,NO);
+                unsigned count=0;
+                if(!library||rk_archive_check(library.fileSystemRepresentation,&count)){
+                    fprintf(stderr,"Unsupported or invalid indexed ARM64 iOS archive: %s\n",relative.UTF8String);return 9;
+                }
+                NSString *hash=RKFileSHA256(library);
+                if(!hash)return 9;
+                libraryInfo[relative]=@{@"sha256":hash,@"objects":@(count)};
+                [libraries addObject:library.path];
+            }
+            report[@"static_libraries"]=libraryInfo;
             return 0;
         });
         NSMutableArray<NSString *> *objects=[NSMutableArray array];
@@ -96,6 +113,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSMutableArray *args=[@[@"ld",@"-arch",@"arm64",@"-platform_version",@"ios",@"16.0",sdkVersion,
                                       @"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o",binary.path] mutableCopy];
             [args addObjectsFromArray:objects];
+            [args addObjectsFromArray:libraries];
             for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
             [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
             return invoke(args,YES);
@@ -131,6 +149,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         *result=[NSString stringWithFormat:@"Project built: %@. Cache hits %@, misses %@. Export and sign IPA with your usual installer.",name,report[@"cache_hits"],report[@"cache_misses"]];
         return candidate;
     } @finally {
+        report[@"cache_after"]=RKObjectCacheStats(cache);
         [fm removeItemAtURL:work error:NULL];
     }
 }

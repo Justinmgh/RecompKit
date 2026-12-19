@@ -1,0 +1,116 @@
+import importlib.util,pathlib,tempfile,unittest,json,subprocess,sys
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('compdb',ROOT/'scripts/manifest-from-compdb.py')
+mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+class ConverterTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.root=pathlib.Path(self.temp.name)
+        (self.root/'a.c').touch();(self.root/'b.cpp').touch();(self.root/'inc').mkdir()
+        self.entries=[dict(directory=str(self.root),file=n,arguments=['clang','-c',n,'-std='+s,'-O2','-Iinc','-DVALUE=7','-o',n+'.o'])
+                      for n,s in [('a.c','c17'),('b.cpp','c++20')]]
+    def tearDown(self):self.temp.cleanup()
+    def convert(self, **overrides):
+        args=dict(root=self.root,entries=self.entries,name='Example',bundle_id='dev.test.example',frameworks=['UIKit'],libraries=[])
+        args.update(overrides)
+        return mod.convert(**args)
+    def test_supported(self):
+        d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
+    def test_reject_raw_flag(self):
+        self.entries[0]['arguments'].append('-fplugin=foo')
+        with self.assertRaises(ValueError):self.convert()
+    def test_reject_divergent_options(self):
+        self.entries[1]['arguments'].append('-O3')
+        with self.assertRaises(ValueError):self.convert()
+    def test_reject_wrong_standard(self):
+        self.entries[1]['arguments'][3]='-std=c++17'
+        with self.assertRaises(ValueError):self.convert()
+    def test_reject_symlinked_source(self):
+        (self.root/'alias.c').symlink_to('a.c')
+        self.entries[0]['file']='alias.c'
+        self.entries[0]['arguments'][2]='alias.c'
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert()
+    def test_reject_link_in_compiler_input_only(self):
+        (self.root/'alias.c').symlink_to('a.c')
+        self.entries[0]['arguments'][2]='alias.c'
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert()
+    def test_reject_linked_include_directory(self):
+        (self.root/'alias').symlink_to('inc',target_is_directory=True)
+        for e in self.entries:e['arguments'][5]='-Ialias'
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert()
+    def test_reject_linked_parent_before_dotdot(self):
+        (self.root/'alias').symlink_to('inc',target_is_directory=True)
+        self.entries[0]['file']='alias/../a.c'
+        self.entries[0]['arguments'][2]='alias/../a.c'
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert()
+    def test_reject_linked_working_directory(self):
+        (self.root/'alias').symlink_to('inc',target_is_directory=True)
+        self.entries[0]['directory']=str(self.root/'alias')
+        self.entries[0]['file']='../a.c'
+        self.entries[0]['arguments'][2]='../a.c'
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert()
+    def test_reject_linked_archive(self):
+        (self.root/'real.a').touch()
+        (self.root/'alias.a').symlink_to('real.a')
+        with self.assertRaisesRegex(ValueError,'linked'):self.convert(libraries=['alias.a'])
+    def test_accept_nonlinked_parent_traversal(self):
+        for e in self.entries:
+            e['directory']=str(self.root/'inc')
+            e['file']='../'+e['file']
+            e['arguments'][2]=e['file']
+            e['arguments'][5]='-I../inc'
+        self.assertEqual(self.convert()['sources'],['a.c','b.cpp'])
+    def test_reserved_and_long_bundle_ids(self):
+        for bundle in ('dev.recompkit.builder','DEV.RECOMPKIT.LOCALTEST','dev.'+'x'*125):
+            with self.subTest(bundle=bundle),self.assertRaises(ValueError):self.convert(bundle_id=bundle)
+    def test_framework_and_archive_limits(self):
+        self.assertEqual(len(self.convert(frameworks=['UIKit']*32)['frameworks']),32)
+        with self.assertRaises(ValueError):self.convert(frameworks=['UIKit']*33)
+        (self.root/'lib.a').touch()
+        self.assertEqual(len(self.convert(libraries=['lib.a']*128)['static_libraries']),128)
+        with self.assertRaises(ValueError):self.convert(libraries=['lib.a']*129)
+    def test_macro_lengths_and_control_characters(self):
+        for flag in ('-D'+'X'*129+'=1','-DX='+'x'*1025,'-DX='+'\U0001f600'*513,'-DX=bad\nvalue','-DX=bad\u200dvalue'):
+            with self.subTest(flag=flag):
+                for e in self.entries:e['arguments'][6]=flag
+                with self.assertRaises(ValueError):self.convert()
+        for e in self.entries:e['arguments'][6]='-DX='+'\U0001f600'*512
+        self.assertEqual(self.convert()['defines']['X'],'\U0001f600'*512)
+    def test_include_and_macro_count_limits(self):
+        for e in self.entries:e['arguments'].extend(['-Iinc']*127)
+        self.assertEqual(len(self.convert()['include_dirs']),128)
+        for e in self.entries:e['arguments'].append('-Iinc')
+        with self.assertRaises(ValueError):self.convert()
+        for e in self.entries:
+            del e['arguments'][-128:]
+            e['arguments'].extend(f'-DM{i}=1' for i in range(127))
+        self.assertEqual(len(self.convert()['defines']),128)
+        for e in self.entries:e['arguments'].append('-DOVER=1')
+        with self.assertRaises(ValueError):self.convert()
+    def test_long_path_limit(self):
+        parent=self.root
+        for part in ('x'*200,'y'*200,'z'*110):
+            parent=parent/part;parent.mkdir()
+        (parent/'a.c').touch()
+        source=(parent/'a.c').relative_to(self.root).as_posix()
+        self.entries[0]['file']=source
+        self.entries[0]['arguments'][2]=source
+        with self.assertRaisesRegex(ValueError,'invalid project path'):self.convert()
+    def test_serialized_size_limit(self):
+        # Individually valid fields: 128 macros plus long Unicode source paths.
+        parent=self.root
+        for i in range(5):
+            parent=parent/('界'*50+str(i));parent.mkdir()
+        entries=[]
+        macros=['-DM'+str(i)+'='+'é'*1024 for i in range(128)]
+        for i in range(200):
+            name=(parent/f'{i}.c').relative_to(self.root).as_posix()
+            (self.root/name).touch()
+            entries.append(dict(directory=str(self.root),file=name,arguments=['clang','-c',name,'-std=c17',*macros]))
+        with self.assertRaisesRegex(ValueError,'manifest exceeds 1 MiB'):self.convert(entries=entries)
+    def test_cli_writes_no_manifest_on_rejection(self):
+        db=self.root/'compile_commands.json';db.write_text(json.dumps(self.entries))
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(db),'--name','Example','--bundle-id','dev.recompkit.builder'],capture_output=True)
+        self.assertEqual(result.returncode,2)
+        self.assertEqual(result.stdout,b'')
+        self.assertIn(b'reserved',result.stderr)
+if __name__=='__main__':unittest.main()

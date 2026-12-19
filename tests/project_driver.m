@@ -55,6 +55,11 @@ int main(void){
             check(!RKLoadProjectManifest(root,&why),"reject directory symlink");
             [d removeObjectForKey:@"include_dirs"];writeManifest(root,d);
             check(RKLoadProjectManifest(root,&why)!=nil,"valid again");
+            d[@"static_libraries"]=@[@"missing.a"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject missing archive");
+            writeText([root URLByAppendingPathComponent:@"libtest.a"],@"test path (archive checked at build time)");
+            d[@"static_libraries"]=@[@"libtest.a"];writeManifest(root,d);
+            check([RKLoadProjectManifest(root,&why)[@"static_libraries"] count]==1,"accept existing archive path");
             NSString *k=RKCacheKey(@[@"abc",@"def"]);
             check(k.length==64&&![k isEqual:RKCacheKey(@[@"ab",@"cdef"])],"framed cache key");
             check(![k isEqual:RKCacheKey(@[@"abc",@"changed"])],"changed input changes key");
@@ -87,6 +92,19 @@ int main(void){
             check(!RKStoreObjectWithBudget(limited,k3,other,16),"new entry cannot exceed capacity");
             check(!RKStoreObjectWithBudget(limited,k2,obj,16),"larger replacement cannot exceed capacity");
             check(RKRestoreObject(limited,k2,[temp URLByAppendingPathComponent:@"other-restored.o"]),"rejected replacement preserves old entry");
+            NSURL *lru=[temp URLByAppendingPathComponent:@"lru-cache" isDirectory:YES];
+            check(RKStoreObjectEvictingWithBudget(lru,k,other,8),"LRU first");
+            check(RKStoreObjectEvictingWithBudget(lru,k2,other,8),"LRU second");
+            check([fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:10]} ofItemAtPath:[lru URLByAppendingPathComponent:k].path error:NULL],"set oldest");
+            check([fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:20]} ofItemAtPath:[lru URLByAppendingPathComponent:k2].path error:NULL],"set second date");
+            check(RKRestoreObject(lru,k,[temp URLByAppendingPathComponent:@"touch.o"]),"touch oldest entry");
+            check(RKStoreObjectEvictingWithBudget(lru,k3,other,8),"LRU insert at capacity");
+            check(!RKRestoreObject(lru,k2,[temp URLByAppendingPathComponent:@"evicted.o"]),"oldest untouched entry evicted");
+            check(RKRestoreObject(lru,k,[temp URLByAppendingPathComponent:@"kept.o"]),"recently used entry retained");
+            check([RKObjectCacheStats(lru)[@"bytes"] unsignedLongLongValue]==8,"cache byte statistics");
+            check(RKClearObjectCache(lru),"clear cache");
+            check([RKObjectCacheStats(lru)[@"entries"] unsignedIntegerValue]==0,"empty cache");
+            check([fm fileExistsAtPath:source.path],"clear keeps project source");
             puts("Project manifest and persistent object cache regression checks passed");
         } @finally {[fm removeItemAtURL:temp error:NULL];}
     }

@@ -32,3 +32,7 @@
 - Unchanged project rebuild: 4 hits / 0 misses; ~0.603 s estimated from rounded stage logs (~42% less time than original cold run). A full app restart was requested; the log itself does not independently record the restart.
 - After requested factor.h edit (7 to 8): helper.c missed; math.cpp, main.m, and bridge.mm hit. ~0.641 s estimated from rounded stage logs (~39% less time). Tester confirmed the resulting signed app reported the expected 96. Normal manifest build and header-sensitive object reuse are proven for this example.
 - Not yet demonstrated: forced-interruption recovery, large projects, cache-capacity behavior on device, arbitrary libraries, parallel compilation, CMake, or operation with independently recorded airplane-mode/JIT-toggle state. Timing applies only to the sample.
+
+## v0.4.0 build 6 — source validation
+- 22/22 Linux regression tests passed: previous fixture, archive bounds and platform rejection, restricted compile database conversion, and host-native original library/36-source example outputs (108 and 384). Modified shell scripts passed syntax checks. The host examples use native host objects for the local test and are not evidence of device archive linking.
+- Added macOS preflight using Apple Clang and ar to produce/check an indexed iOS device archive, plus Foundation manifest/eviction/clear regression tests. They run before LLVM. New device paths, UIKit project list, iOS process metrics, and actual imported library linking still require on-device acceptance. See BUILD6.md.

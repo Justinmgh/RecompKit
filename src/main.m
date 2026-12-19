@@ -3,6 +3,9 @@
 #include "ioscc.h"
 #include "rk_zip.h"
 #include "rk_macho.h"
+#include "rk_archive.h"
+#import "rk_metrics.h"
+#import "rk_project_list.h"
 #import "rk_sdk.h"
 #import "rk_project.h"
 #import <CommonCrypto/CommonDigest.h>
@@ -40,8 +43,13 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     NSMutableDictionary *step=[@{@"name":name,@"status":@"running"} mutableCopy];
     [steps addObject:step];if(!saveReport(report,url))return 126;
     fprintf(stderr,"\n== %s ==\n",name.UTF8String);fflush(stderr);
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"RKBuildStage" object:nil userInfo:@{@"name":name}];
+    NSDictionary *before=RKSampleProcess();RKRecordMemorySample(report,before);
     NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
     int rc=work();
+    NSDictionary *after=RKSampleProcess();RKRecordMemorySample(report,after);
+    step[@"process_after"]=after;
+    NSNumber *cpu=RKCPUSeconds(before,after);if(cpu)step[@"cpu_seconds"]=cpu;
     step[@"seconds"]=@(NSProcessInfo.processInfo.systemUptime-start);
     step[@"exit_code"]=@(rc);step[@"status"]=rc?@"failed":@"passed";
     fprintf(stderr,"exit=%d (%.3fs)\n",rc,[step[@"seconds"] doubleValue]);fflush(stderr);
@@ -51,6 +59,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 @interface RKController : UIViewController <UIDocumentPickerDelegate>
 @property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*projectButton,*exportButton,*diagnosticsButton;
 @property(nonatomic,strong) UITextView *log;
+@property(nonatomic,strong) UILabel *statusLabel;
 @property(nonatomic,strong) NSURL *selectedSDK,*ipa,*lastReport,*lastLog,*projectRoot;
 @property(nonatomic,strong) NSString *sdkVersion;
 @property(nonatomic) BOOL busy,sdkIsLocal;
@@ -68,14 +77,17 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.title=[NSString stringWithFormat:@"RecompKit • build %@",[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"?"];
     self.localSDKButton=[self button:@"1. Load SDK from RecompKit folder" action:@selector(loadLocalSDK)];
     self.selectButton=[self button:@"Browse SDK folder (optional)" action:@selector(pick)];
-    self.projectButton=[self button:@"2. Build project…" action:@selector(pickProject)];
+    self.projectButton=[self button:@"2. Projects" action:@selector(pickProject)];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Cache" style:UIBarButtonItemStylePlain target:self action:@selector(showCache)];
+    self.statusLabel=[UILabel new];self.statusLabel.text=@"Load an SDK to build.";self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.numberOfLines=2;
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stageChanged:) name:@"RKBuildStage" object:nil];
     self.buildButton=[self button:@"Run compiler self-test" action:@selector(start)];
     self.exportButton=[self button:@"3. Export IPA" action:@selector(exportIPA)];
     self.diagnosticsButton=[self button:@"Export diagnostics" action:@selector(exportDiagnostics)];
     self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
     self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
-    self.log.text=@"Copy your personally authorized iPhoneOS SDK folder to Files > On My iPad > RecompKit > SDK. Then tap Load SDK from RecompKit folder. The SDK is used in place, without another copy. You can also try Browse SDK folder. Place your source project in RecompKit > Projects > <name> with recompkit.json. Build project… opens the Example by default. The compiler does not need JIT.\n";
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.projectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.log]];
+    self.log.text=@"Copy your personally authorized iPhoneOS SDK folder to Files > On My iPad > RecompKit > SDK. Then tap Load SDK from RecompKit folder. The SDK is used in place, without another copy. You can also try Browse SDK folder. Place your source project in RecompKit > Projects > <name> with recompkit.json. Open Projects to choose a project or a bundled example. The compiler does not need JIT.\n";
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.projectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.statusLabel,self.log]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
@@ -93,6 +105,11 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         NSURL *projects=[documents URLByAppendingPathComponent:@"Projects" isDirectory:YES];
         NSURL *fixtures=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"project-example" isDirectory:YES];
         if(!RKInstallExample(projects,fixtures,&exampleError))[self append:exampleError?:@"Cannot prepare Example project."];
+        for(NSString *folder in @[@"LibraryExample",@"LargeExample"]){
+            NSString *resource=[folder isEqualToString:@"LibraryExample"]?@"project-library":@"project-large";
+            if(!RKInstallBundledProject(projects,[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES],folder,&exampleError))
+                [self append:exampleError?:@"Cannot prepare sample project."];
+        }
     }
 }
 - (void)append:(NSString *)line {self.log.text=[self.log.text stringByAppendingFormat:@"%@\n",line];[self.log scrollRangeToVisible:NSMakeRange(self.log.text.length,0)];}
@@ -106,7 +123,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     if(scoped)[url stopAccessingSecurityScopedResource];
     if(!version){[self append:diagnostic?:@"SDK validation failed."];return;}
     self.selectedSDK=url;self.sdkVersion=version;self.sdkIsLocal=local;
-    self.buildButton.enabled=YES;self.projectButton.enabled=YES;
+    self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.statusLabel.text=@"Ready to build.";
     [self append:[NSString stringWithFormat:@"SDK selected: %@ (%@). Ready for offline build.",version,local?@"local Documents":@"document picker"]];
 }
 - (void)loadLocalSDK {
@@ -132,19 +149,39 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     [self append:@"Folder picker cancelled. Try loading from the RecompKit folder instead."];
 }
-- (void)pickProject {
-    if(self.busy||!self.selectedSDK)return;
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Build project" message:@"Folder name inside RecompKit > Projects. The folder must contain recompkit.json." preferredStyle:UIAlertControllerStyleAlert];
-    [a addTextFieldWithConfigurationHandler:^(UITextField *field){field.text=@"Example";field.autocapitalizationType=UITextAutocapitalizationTypeNone;field.autocorrectionType=UITextAutocorrectionTypeNo;}];
-    [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+- (void)stageChanged:(NSNotification *)note {
+    NSString *name=note.userInfo[@"name"];
+    dispatch_async(dispatch_get_main_queue(),^{if(self.busy)self.statusLabel.text=name;});
+}
+- (void)showCache {
+    if(self.busy)return;
+    NSURL *cache=RKObjectCacheURL();NSDictionary *stats=RKObjectCacheStats(cache);
+    NSString *message=[stats[@"available"] boolValue]?[NSString stringWithFormat:@"%@ of 512 MiB object data • %@ entries. Clearing removes only compiled objects, not the SDK or projects.",
+        [NSByteCountFormatter stringFromByteCount:[stats[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],stats[@"entries"]]:@"Cache statistics unavailable.";
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Object cache" message:message preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
     __weak RKController *weakSelf=self;
-    __weak UIAlertController *weakAlert=a;
-    [a addAction:[UIAlertAction actionWithTitle:@"Build" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Clear compiled objects" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         RKController *controller=weakSelf;
-        NSString *name=[weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-        [controller startNamedProject:name];
+        if(!controller||controller.busy)return;
+        BOOL ok=RKClearObjectCache(cache);
+        [controller append:ok?@"Object cache cleared.":@"Could not clear all cache entries."];
     }]];
     [self presentViewController:a animated:YES completion:nil];
+}
+- (void)pickProject {
+    if(self.busy||!self.selectedSDK)return;
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    RKProjectList *list=[[RKProjectList alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    list.projects=RKProjectChild(documents,@"Projects",YES);
+    __weak RKController *weakSelf=self;
+    list.onSelect=^(NSString *folder){
+        RKController *controller=weakSelf;
+        if(!controller||controller.busy)return;
+        [controller.navigationController popViewControllerAnimated:YES];
+        [controller startNamedProject:folder];
+    };
+    [self.navigationController pushViewController:list animated:YES];
 }
 - (void)startNamedProject:(NSString *)name {
     if(self.busy||!self.selectedSDK)return;
@@ -162,7 +199,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)startBuild {
     if(self.busy||!self.selectedSDK)return;
-    self.busy=YES;self.selectButton.enabled=NO;self.localSDKButton.enabled=NO;self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
+    self.busy=YES;self.navigationItem.rightBarButtonItem.enabled=NO;self.statusLabel.text=@"Starting build…";self.selectButton.enabled=NO;self.localSDKButton.enabled=NO;self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
     [self append:@"Starting sequential compiler on a dedicated 16 MiB stack…"];
     NSThread *t=[[NSThread alloc] initWithTarget:self selector:@selector(runBuild) object:nil];t.stackSize=16*1024*1024;[t start];
 }
@@ -181,6 +218,8 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
        @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",
        @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
     NSTimeInterval started=pi.systemUptime;
+    NSDictionary *processStart=RKSampleProcess();report[@"process_start"]=processStart;RKRecordMemorySample(report,processStart);
+    NSNumber *diskStart=RKFreeDisk(NSHomeDirectory());if(diskStart)report[@"disk_free_start_bytes"]=diskStart;
     BOOL ok=[fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]&&saveReport(report,reportURL);
     if(ok){fd=open(logURL.fileSystemRepresentation,O_CREAT|O_WRONLY|O_TRUNC,0600);saved=dup(STDERR_FILENO);if(fd<0||saved<0||dup2(fd,STDERR_FILENO)<0)ok=NO;}
     @try {
@@ -263,13 +302,17 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
       }
     } @catch(NSException *ex){result=ex.reason?:@"Unexpected error";}
     report[@"seconds"]=@(pi.systemUptime-started);report[@"thermal_end"]=@(pi.thermalState);
+    NSDictionary *processEnd=RKSampleProcess();report[@"process_end"]=processEnd;RKRecordMemorySample(report,processEnd);
+    NSNumber *cpu=RKCPUSeconds(processStart,processEnd);if(cpu)report[@"cpu_seconds"]=cpu;
+    NSNumber *diskEnd=RKFreeDisk(NSHomeDirectory());if(diskEnd)report[@"disk_free_end_bytes"]=diskEnd;
+    if(ipa){NSNumber *ipaSize=nil;if([ipa getResourceValue:&ipaSize forKey:NSURLFileSizeKey error:NULL])report[@"ipa_bytes"]=ipaSize;}
     report[@"status"]=ipa?(self.projectRoot?@"passed_project_build":@"passed_build_suite"):@"failed";report[@"summary"]=result?:@"Build failed";
     if(!saveReport(report,reportURL)){ipa=nil;result=@"Unable to persist final report.";}
     fflush(stderr);if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}if(fd>=0)close(fd);
     if(scoped)[sdk stopAccessingSecurityScopedResource];
     NSString *diagnostics=[NSString stringWithContentsOfURL:logURL encoding:NSUTF8StringEncoding error:nil]?:@"";
     if(diagnostics.length>12000)diagnostics=[diagnostics substringFromIndex:diagnostics.length-12000];
-    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
+    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":@"Build failed.";self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
  }
 }
 - (void)exportDiagnostics {

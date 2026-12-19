@@ -15,3 +15,8 @@ for item in 'helper.c c cpp-output' 'math.cpp c++ c++-cpp-output' 'main.m object
   test -s "$OUT/$name.o"
 done
 echo "Preprocessed device-language modes passed Apple Clang smoke test"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O1 -c "$ROOT/examples/library/libfactor.c" -o "$OUT/libfactor.o"
+"$(xcrun --find ar)" rcs "$OUT/libfactor.a" "$OUT/libfactor.o"
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tests/archive_driver.c" "$ROOT/src/rk_archive.c" -o "$OUT/archive-test"
+"$OUT/archive-test" "$OUT/libfactor.a"
+echo "Indexed ARM64 iOS static archive passed preflight"

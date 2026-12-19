@@ -14,4 +14,9 @@ BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination);
 BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object);
 // Same operation with an explicit object-data budget, for small capacity tests.
 BOOL RKStoreObjectWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
+NSURL *RKObjectCacheURL(void);
+NSDictionary *RKObjectCacheStats(NSURL *cache);
+BOOL RKClearObjectCache(NSURL *cache);
+BOOL RKStoreObjectEvictingWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
+BOOL RKInstallBundledProject(NSURL *projects, NSURL *fixtures, NSString *folder, NSString **diagnostic);
 BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
