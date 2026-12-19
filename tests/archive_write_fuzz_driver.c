@@ -3,6 +3,7 @@
 #include "rk_archive_write.h"
 #include <errno.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,14 @@
 static uint32_t state=0x9e3779b9u;
 static uint32_t rnd(void){state^=state<<13;state^=state>>17;state^=state<<5;return state;}
 static uint32_t le(const unsigned char *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+/* Fixed-width decimal header field: digits, then optional spaces; rejects overflow. */
+static int field(const unsigned char *p,size_t width,size_t *v){
+    size_t x=0,i=0;
+    while(i<width&&p[i]>='0'&&p[i]<='9'){unsigned d=p[i]-'0';if(x>(SIZE_MAX-d)/10)return 0;x=x*10+d;i++;}
+    if(!i)return 0;
+    for(;i<width;i++)if(p[i]!=' ')return 0;
+    *v=x;return 1;
+}
 static int exists(const char *p){return access(p,F_OK)==0;}
 static unsigned char *slurp(const char *path,size_t *n){
     FILE *f=fopen(path,"rb");if(!f)return NULL;
@@ -31,13 +40,14 @@ static int index_ok(const unsigned char *a,size_t n,size_t members){
     while(pos<n){
         if(n-pos<60||count>=8)return 0;
         headers[count++]=(uint32_t)pos;
-        size_t size=(size_t)strtoul((const char *)a+pos+48,NULL,10);
-        if(size>n-pos-60)return 0;
+        size_t size;
+        if(!field(a+pos+48,10,&size)||size>n-pos-60)return 0;
         pos+=60+size;
     }
     if(pos!=n||count!=members+1)return 0;
-    size_t name=(size_t)strtoul((const char *)a+8+3,NULL,10),table=8+60+name;
-    if(table+8>n)return 0;
+    size_t name;
+    if(!field(a+8+3,13,&name)||name>n-68||n-68-name<8)return 0;
+    size_t table=8+60+name;
     uint32_t bytes=le(a+table);
     if(bytes%8||bytes>n-table-8)return 0;
     uint32_t strings=le(a+table+4+bytes);

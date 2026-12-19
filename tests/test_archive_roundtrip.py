@@ -14,7 +14,7 @@ def index_of(archive):
     result={}
     for i in range(4,4+nbytes,8):
         s,m=struct.unpack_from('<II',table,i)
-        result[strings[s:].split(b'\0',1)[0].decode()]=members[m][0]
+        result[strings[s:strings.index(b'\0',s)].decode()]=members[m][0]
     return result,list(members.values())
 class ArchiveWriterRobustnessTests(unittest.TestCase):
     @classmethod
@@ -62,8 +62,10 @@ class ArchiveWriterRobustnessTests(unittest.TestCase):
         self.assertEqual(self.out.read_bytes(),out2.read_bytes())
     def test_failed_writes_leave_no_output(self):
         good=self.objects([object_file([('_a',0x0f,0)])])[0]
+        bad=self.root/'bad.o';bad.write_bytes(b'x'*64)
+        self.assertEqual(self.run_tool([good]).returncode,0);self.out.unlink()
         cases={'missing second':[good,self.root/'missing.o'],'directory':[good,self.root],'device':[good,'/dev/null'],
-               'bad object':[good,self.objects([b'x'*64])[0]]}
+               'bad object':[good,bad]}
         for label,paths in cases.items():
             with self.subTest(label):
                 self.assertEqual(self.run_tool(paths).returncode,1);self.assertFalse(self.out.exists())
