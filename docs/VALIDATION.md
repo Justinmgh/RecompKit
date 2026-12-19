@@ -25,3 +25,10 @@
 - Linux host regression suite passed all 14 tests, including the new C/C++ preprocessed example (84 → 96 after header edit) and versioned artifact reference check. All three modified shell scripts pass bash -n.
 - Added local-project manifest and persistent object cache tests (Foundation on macOS), plus Apple Clang device-SDK smoke tests for the preprocessed language modes. Configured to run before the expensive LLVM build. These checks and the embedded device project-builder path must pass before this milestone is considered validated.
 - Device acceptance procedure: docs/MANIFEST.md. Keep the existing known-good self-test, then test cold/warm builds and a header edit across app restarts. No large-project performance claims yet.
+
+## v0.3.0 build 5 — device results, 2026-12-19
+- Cold manifest project RKExample compiled all four language modes in 1.048 s; all 12 stages passed. Cache 0 hits / 4 misses / 4 writes. SDK 18.2, LLVM 22.1.8, iPadOS 27.4. Independent structural inspection of the exported IPA: ZIP CRC, report SHA-256, ARM64 iOS executable, and bounded signature command passed.
+- Original compiler self-test also passed all 14 stages on build 5 in 1.341 s.
+- Unchanged project rebuild: 4 hits / 0 misses; ~0.603 s estimated from rounded stage logs (~42% less time than original cold run). A full app restart was requested; the log itself does not independently record the restart.
+- After requested factor.h edit (7 to 8): helper.c missed; math.cpp, main.m, and bridge.mm hit. ~0.641 s estimated from rounded stage logs (~39% less time). Tester confirmed the resulting signed app reported the expected 96. Normal manifest build and header-sensitive object reuse are proven for this example.
+- Not yet demonstrated: forced-interruption recovery, large projects, cache-capacity behavior on device, arbitrary libraries, parallel compilation, CMake, or operation with independently recorded airplane-mode/JIT-toggle state. Timing applies only to the sample.
