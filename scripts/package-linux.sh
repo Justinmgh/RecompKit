@@ -35,7 +35,7 @@ test -f "$UP/out/libioscc.a"
 python3 - "$APP/Info.plist" <<'PY'
 import plistlib,sys
 orient=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']
-d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='3',CFBundleShortVersionString='0.2.1',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
+d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='4',CFBundleShortVersionString='0.2.1',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
 d['UISupportedInterfaceOrientations~ipad']=orient+['UIInterfaceOrientationPortraitUpsideDown']
 with open(sys.argv[1],'wb') as f: plistlib.dump(d,f)
 PY
