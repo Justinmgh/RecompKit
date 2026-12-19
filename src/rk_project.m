@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <sys/stat.h>
+#include <errno.h>
 
 static BOOL Match(id value, NSString *pattern, NSUInteger max) {
     if (![value isKindOfClass:NSString.class] || ![value length] || [value length]>max) return NO;
@@ -163,10 +164,19 @@ NSString *RKCacheKey(NSArray<NSString *> *parts) {
     }
     unsigned char md[CC_SHA256_DIGEST_LENGTH];CC_SHA256_Final(md,&c);return Hex(md);
 }
+// The cache is private to the serial builder. Reject a linked/non-directory
+// cache root; never enumerate or delete its target.
+static int CacheRootStatus(NSURL *cache){
+    if(!cache.isFileURL)return -1;
+    struct stat st;
+    if(lstat(cache.path.fileSystemRepresentation,&st)!=0)return errno==ENOENT?0:-1;
+    return S_ISDIR(st.st_mode)?1:-1;
+}
 static NSURL *Entry(NSURL *cache,NSString *key) {
-    return Match(key,@"\\A[0-9a-f]{64}\\z",64)?[cache URLByAppendingPathComponent:key isDirectory:YES]:nil;
+    return cache.isFileURL&&Match(key,@"\\A[0-9a-f]{64}\\z",64)?[cache URLByAppendingPathComponent:key isDirectory:YES]:nil;
 }
 BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
+    if(CacheRootStatus(cache)!=1||!destination.isFileURL)return NO;
     NSURL *entry=Entry(cache,key);
     if (!entry || !RKProjectChild(cache,key,YES)) return NO;
     NSURL *object=RKProjectChild(entry,@"object.o",NO),*checksum=RKProjectChild(entry,@"sha256",NO);
@@ -177,10 +187,13 @@ BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
     NSString *actual=RKFileSHA256(object);
     if(!Match(expected,@"\\A[0-9a-f]{64}\\z",64)||![actual isEqualToString:expected])return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
-    if(![fm copyItemAtURL:object toURL:destination error:NULL])return NO;
-    if(![RKFileSHA256(destination) isEqualToString:expected]){
-        [fm removeItemAtURL:destination error:NULL];return NO;
-    }
+    // Stage in the private work directory and publish only verified bytes.
+    // A copy failure cannot leave a partial object at the compiler's destination.
+    NSURL *partial=[[destination URLByDeletingLastPathComponent] URLByAppendingPathComponent:
+        [@".restore-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    BOOL ok=[fm copyItemAtURL:object toURL:partial error:NULL]&&
+        [RKFileSHA256(partial) isEqualToString:expected]&&[fm moveItemAtURL:partial toURL:destination error:NULL];
+    if(!ok){[fm removeItemAtURL:partial error:NULL];return NO;}
     // Touch only after a fully verified restore. Directory timestamp is the LRU clock.
     [fm setAttributes:@{NSFileModificationDate:[NSDate date]} ofItemAtPath:entry.path error:NULL];
     return YES;
@@ -189,16 +202,28 @@ NSURL *RKObjectCacheURL(void){
     NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
     return [support URLByAppendingPathComponent:@"RecompKit/ObjectCache-v1" isDirectory:YES];
 }
-static NSArray<NSDictionary *> *CacheEntries(NSURL *cache,BOOL cleanPending){
+static BOOL EnsureCacheRoot(NSURL *cache){
+    int status=CacheRootStatus(cache);
+    if(status<0)return NO;
+    if(!status&&![NSFileManager.defaultManager createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:NULL])return NO;
+    return CacheRootStatus(cache)==1;
+}
+static NSArray<NSDictionary *> *CacheEntries(NSURL *cache,BOOL cleanPending,NSUInteger *removed){
     NSFileManager *fm=NSFileManager.defaultManager;
-    if(!cache)return @[];
+    if(removed)*removed=0;
+    int status=CacheRootStatus(cache);
+    if(status<0)return nil;
+    if(!status)return @[];
     NSArray *children=[fm contentsOfDirectoryAtURL:cache includingPropertiesForKeys:nil options:0 error:NULL];
-    if(!children)return [fm fileExistsAtPath:cache.path]?nil:@[];
+    if(!children)return nil;
     NSMutableArray *entries=[NSMutableArray array];
     for(NSURL *child in children){
         NSString *name=child.lastPathComponent;
         if(cleanPending&&[name hasPrefix:@".pending-"]&&[[NSUUID alloc] initWithUUIDString:[name substringFromIndex:9]]){
+            // Only directories produced by the writer, never links or unrelated files.
+            if(!RKProjectChild(cache,name,YES))continue;
             if(![fm removeItemAtURL:child error:NULL])return nil;
+            if(removed)(*removed)++;
             continue;
         }
         if(!Entry(cache,name)||!RKProjectChild(cache,name,YES))continue;
@@ -210,8 +235,12 @@ static NSArray<NSDictionary *> *CacheEntries(NSURL *cache,BOOL cleanPending){
     }
     return entries;
 }
+BOOL RKPrepareObjectCache(NSURL *cache,NSUInteger *removed){
+    if(removed)*removed=0;
+    return EnsureCacheRoot(cache)&&CacheEntries(cache,YES,removed)!=nil;
+}
 NSDictionary *RKObjectCacheStats(NSURL *cache){
-    NSArray *entries=CacheEntries(cache,NO);
+    NSArray *entries=CacheEntries(cache,NO,NULL);
     if(!entries)return @{@"available":@NO};
     unsigned long long total=0;
     for(NSDictionary *entry in entries){
@@ -222,8 +251,7 @@ NSDictionary *RKObjectCacheStats(NSURL *cache){
     return @{@"available":@YES,@"entries":@(entries.count),@"bytes":@(total)};
 }
 BOOL RKClearObjectCache(NSURL *cache){
-    if(!cache)return NO;
-    NSArray *entries=CacheEntries(cache,YES);
+    NSArray *entries=CacheEntries(cache,YES,NULL);
     if(!entries)return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
     BOOL ok=YES;
@@ -234,14 +262,17 @@ static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long bu
     NSURL *entry=Entry(cache,key);
     if(!entry)return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
-    if(![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:NULL])return NO;
+    if(!EnsureCacheRoot(cache))return NO;
     NSNumber *size=nil;
     if(![object getResourceValue:&size forKey:NSURLFileSizeKey error:NULL])return NO;
     unsigned long long incoming=size.unsignedLongLongValue;
     if(!incoming||incoming>64ull*1024*1024||incoming>budget)return NO;
     NSString *hash=RKFileSHA256(object);
     if(!hash)return NO;
-    NSArray *entries=CacheEntries(cache,YES);
+    struct stat existing;
+    BOOL replacing=lstat(entry.path.fileSystemRepresentation,&existing)==0;
+    if(replacing?!S_ISDIR(existing.st_mode):errno!=ENOENT)return NO;
+    NSArray *entries=CacheEntries(cache,YES,NULL);
     if(!entries)return NO;
     unsigned long long used=0;
     NSMutableArray *candidates=[NSMutableArray array];
@@ -263,10 +294,12 @@ static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long bu
     }
     if(used>budget-incoming)return NO;
     // Remove only disposable cache entries; never project files. Leave room before staging.
-    if([fm fileExistsAtPath:entry.path]&&![fm removeItemAtURL:entry error:NULL])return NO;
+    if(replacing&&![fm removeItemAtURL:entry error:NULL])return NO;
     NSURL *tmp=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:nil error:NULL])return NO;
-    BOOL ok=[fm copyItemAtURL:object toURL:[tmp URLByAppendingPathComponent:@"object.o"] error:NULL]&&
+    NSURL *staged=[tmp URLByAppendingPathComponent:@"object.o"];
+    BOOL ok=[fm copyItemAtURL:object toURL:staged error:NULL]&&
+        [RKFileSHA256(staged) isEqualToString:hash]&&
         [hash writeToURL:[tmp URLByAppendingPathComponent:@"sha256"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
     if(!ok)[fm removeItemAtURL:tmp error:NULL];
