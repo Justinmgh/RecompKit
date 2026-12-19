@@ -19,6 +19,10 @@ int main(void) {
             NSURL *alias=[root URLByAppendingPathComponent:@"iPhoneOS.sdk" isDirectory:YES];
             check([fm createDirectoryAtURL:alias withIntermediateDirectories:YES attributes:nil error:NULL],"create alias");
             check([RKLocalSDKURL(root).path isEqualToString:alias.path],"recognize .sdk alias");
+            NSURL *file=[root URLByAppendingPathComponent:@"SDK" isDirectory:NO];
+            writeText(file,@"not a directory");
+            check([RKLocalSDKURL(root).path isEqualToString:alias.path],"skip regular file at canonical name");
+            check([fm removeItemAtURL:file error:NULL],"remove masking file");
             NSURL *sdk=[root URLByAppendingPathComponent:@"SDK" isDirectory:YES];
             check([fm createDirectoryAtURL:sdk withIntermediateDirectories:YES attributes:nil error:NULL],"create canonical SDK");
             check([RKLocalSDKURL(root).path isEqualToString:sdk.path],"prefer canonical name");
