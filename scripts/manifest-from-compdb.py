@@ -7,22 +7,69 @@ import pathlib
 import re
 import shlex
 import sys
+import stat
+import unicodedata
 
 LANG={'.c':'c','.cc':'c++','.cpp':'c++','.cxx':'c++','.m':'objc','.mm':'objc++'}
 
+def utf16_length(value):
+    return len(value.encode('utf-16-le'))//2
+
+def has_controls(value):
+    # Foundation's controlCharacterSet includes Cc and Cf. Reject lone
+    # surrogates as well; those cannot be represented as valid UTF-8 paths.
+    return any(unicodedata.category(c) in ('Cc','Cf','Cs') for c in value)
+
 def relative(root, directory, value, is_dir=False):
-    p=(directory/value).resolve(strict=True)
+    # Walk components before normalizing ".." or following links. Accept
+    # system aliases above the root (e.g. /var -> /private/var on macOS)
+    # only if they lead to a strict ancestor of the project root.
+    raw=directory/value
+    if not raw.is_absolute():
+        raise ValueError(f'not an absolute input path: {raw}')
+    p=pathlib.Path(raw.anchor)
+    for i,component in enumerate(raw.parts[1:]):
+        if component=='..':
+            p=p.parent
+            continue
+        child=p/component
+        mode=child.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            if p==root or root in p.parents:
+                raise ValueError(f'linked project path: {child}')
+            destination=child.resolve(strict=True)
+            if destination not in root.parents:
+                raise ValueError(f'unsupported linked input path: {child}')
+            child=destination
+            mode=child.stat().st_mode
+        need_dir=i+2<len(raw.parts) or is_dir
+        if not (stat.S_ISDIR(mode) if need_dir else stat.S_ISREG(mode)):
+            raise ValueError(f'not a supported project-relative {"directory" if is_dir else "file"}: {value}')
+        p=child
     rel=p.relative_to(root).as_posix()
     if rel=='.' or not (p.is_dir() if is_dir else p.is_file()):
         raise ValueError(f'not a supported project-relative {"directory" if is_dir else "file"}: {value}')
-    if '\\' in rel or ':' in rel or any(ord(c)<32 or ord(c)==127 for c in rel):
+    if has_controls(rel) or utf16_length(rel)>512 or '\\' in rel or ':' in rel:
         raise ValueError(f'invalid project path: {rel}')
     return rel
 
+def serialize_manifest(data):
+    # Measure exactly the bytes written by the CLI, including its newline.
+    payload=json.dumps(data,indent=2,ensure_ascii=True)+'\n'
+    if len(payload.encode('utf-8'))>1024*1024:
+        raise ValueError('manifest exceeds 1 MiB')
+    return payload
+
 def convert(root, entries, name, bundle_id, frameworks, libraries):
     root=pathlib.Path(root).resolve(strict=True)
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
+    if bundle_id.lower() in ('dev.recompkit.builder','dev.recompkit.localtest'):
+        raise ValueError('reserved RecompKit bundle identifier')
+    if len(frameworks)>32 or len(libraries)>128:
+        raise ValueError('frameworks and static libraries limited to 32 and 128 entries respectively')
+    for f in frameworks:
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',f):raise ValueError(f'invalid framework: {f}')
     if not isinstance(entries,list) or not 1<=len(entries)<=512:
         raise ValueError('compile database must contain 1–512 commands')
     sources=[];common=None
@@ -60,12 +107,18 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
                 if i>=len(argv):raise ValueError(f'missing value for {a}')
                 a+=argv[i];i+=1
             if a.startswith('-I') and len(a)>2:
-                includes.append(relative(root,directory,a[2:],True));continue
+                includes.append(relative(root,directory,a[2:],True))
+                if len(includes)>128:raise ValueError('up to 128 include directories are supported')
+                continue
             if a.startswith('-D') and len(a)>2:
                 key,sep,value=a[2:].partition('=')
-                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',key) or key in defines:
+                if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',key) or key in defines:
                     raise ValueError(f'invalid or duplicate define: {key}')
-                defines[key]=value if sep else '1';continue
+                if has_controls(value) or utf16_length(value)>1024:
+                    raise ValueError(f'invalid macro value: {key}')
+                defines[key]=value if sep else '1'
+                if len(defines)>128:raise ValueError('up to 128 macros are supported')
+                continue
             if not a.startswith('-') and not input_seen and relative(root,directory,a)==source:
                 input_seen=True;continue
             raise ValueError(f'unsupported argument in {source}: {a}')
@@ -77,13 +130,13 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
         if common is not None and settings!=common:
             raise ValueError(f'{source}: per-file optimization/includes/defines differ; manifest v1 requires common settings')
         common=settings
-    for f in frameworks:
-        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',f):raise ValueError(f'invalid framework: {f}')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
-    return dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=sources,
+    data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=sources,
                 optimization=common[0],include_dirs=common[1],defines=common[2],
                 frameworks=frameworks,static_libraries=libs)
+    serialize_manifest(data)
+    return data
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -99,6 +152,6 @@ def main():
         data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework or ['UIKit','Foundation'],args.static_library)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2
-    print(json.dumps(data,indent=2));return 0
+    sys.stdout.write(serialize_manifest(data));return 0
 
 if __name__=='__main__':raise SystemExit(main())
