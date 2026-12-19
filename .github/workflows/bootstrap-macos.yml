@@ -21,17 +21,27 @@ jobs:
             command -v "$tool" >/dev/null || brew install "$tool"
           done
           ccache --max-size=4G
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
           path: ${{ runner.temp }}/ccache
-          key: rk-bootstrap-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/adapt_upstream.py', 'scripts/bootstrap-macos.sh') }}
+          key: rk-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rk-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
       - name: Host regression tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Compile bootstrap
         run: |
           set -o pipefail
           mkdir -p dist
+          export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           ./scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+      - name: Save compiler cache even after a build failure
+        if: always() && steps.cache.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
