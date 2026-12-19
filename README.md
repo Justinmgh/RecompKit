@@ -1,5 +1,5 @@
-# RecompKit — v0.2.1 multi-stage source prototype
-Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. This is a source milestone; no device build has yet been verified.
+# RecompKit — v0.2.1 device-validated prototype
+Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. The first end-to-end device build was verified on an iPad on 2026-12-19 (build 4): all 14 build-suite steps passed, the exported IPA was structurally checked, and the tester confirmed successful installation and launch with the expected result. The sample took 1.54 seconds; this is not a benchmark for a large project.
 
 ## What's in this build
 A single offline device suite exercises:
@@ -19,14 +19,14 @@ The macOS script adapts the pinned Linux LLVM recipe to Apple's host toolchain a
 
     J=3 ./scripts/bootstrap-macos.sh
 
-A manual GitHub workflow is also available on macos-15, whose installed Xcode is detected at run time. Both CI paths currently await their first real macOS run. Provide your own authorized SDK folder separately for the app on iPad. Neither workflow exports Apple SDK files. On real release distribution, publish corresponding source and notices in accordance with upstream licenses.
+A manual GitHub workflow is also available on macos-15, whose installed Xcode is detected at run time. The GitHub macOS bootstrap succeeded in run #8 (50540348500), including the early SDK import regression checks. Codemagic remains a separate, unverified path unless validated independently. Provide your own authorized SDK folder separately for the app on iPad. Neither workflow exports Apple SDK files. On real release distribution, publish corresponding source and notices in accordance with upstream licenses.
 
 ## Alternative bootstrap: Linux / WSL
 Install clang, clang++, lld (including ld64.lld), cmake, ninja, GNU make, Python 3, git, curl, tar/xz and sufficient disk/RAM; select suitable versions for LLVM 22. Supply an authorized iPhoneOS SDK from your Xcode environment (not a simulator SDK), preserving symlinks if permitted. SDK acquisition is separate. The script does not download Apple SDKs.
 
     J=2 ./scripts/bootstrap-linux.sh /path/to/iPhoneOS.sdk
 
-Use a persistent filesystem; avoid paths with spaces for upstream Makefile compatibility. The wrapper build may need adaptation to SDK or toolchain; no real LLVM build has yet run. To package already-built upstream use:
+Use a persistent filesystem; avoid paths with spaces for upstream Makefile compatibility. The Linux/WSL wrapper build may still need adaptation to SDK or toolchain; the GitHub macOS path has been validated. To package already-built upstream use:
 
     ./scripts/package-linux.sh /path/to/iPhoneOS.sdk /path/to/ios-compiler
 
@@ -37,7 +37,7 @@ Output: dist/RecompKit-0.2.1-bootstrap.ipa. Sign it using your usual tool before
 2. Enable airplane mode, keep app foreground, tap Run complete offline build suite.
 3. On success export LocalTest.ipa and diagnostics. Sign/install using Feather. Launch and verify **Compiled locally: 84** (cold build was 42; the incremental build changed one source).
 4. On failure export diagnostics, even if IPA creation failed. If the process crashes, retrieve the newest Documents/Builds folder report.json/build.log via Files. Do not retry immediately if a linker failure occurred; restart the app.
-5. The generated app must actually run before calling this milestone passed. Only then add persistent dependency-aware caching, BO3 manifests, prebuilt library packs, and general CMake compatibility.
+5. The generated app must actually run before calling this milestone passed. **Passed on 2026-12-19.** Next: a general project manifest, persistent dependency-aware caching, reusable library packs, and general CMake compatibility.
 
 ## Host regression checks
     python3 -m unittest discover -s tests -p 'test_*.py' -v
