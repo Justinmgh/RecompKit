@@ -3,6 +3,7 @@
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 static BOOL Match(id value, NSString *pattern, NSUInteger max) {
@@ -54,7 +55,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || ![d[@"schema"] isEqual:@1])
@@ -98,8 +99,15 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         return Reject(diagnostic,@"frameworks must be an array of up to 32 SDK framework names.");
     for (id name in frameworks) if (!Match(name,@"\\A[A-Za-z][A-Za-z0-9_]*\\z",64))
         return Reject(diagnostic,@"Invalid SDK framework name.");
+    NSArray *libraries=d[@"static_libraries"]?:@[];
+    if(![libraries isKindOfClass:NSArray.class]||libraries.count>128)
+        return Reject(diagnostic,@"static_libraries must list up to 128 relative .a paths.");
+    for(id library in libraries){
+        if(!Relative(library)||![[library pathExtension].lowercaseString isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
+            return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing static library: %@",library]);
+    }
     return @{@"schema":@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];
@@ -150,67 +158,125 @@ BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
     if(![RKFileSHA256(destination) isEqualToString:expected]){
         [fm removeItemAtURL:destination error:NULL];return NO;
     }
+    // Touch only after a fully verified restore. Directory timestamp is the LRU clock.
+    [fm setAttributes:@{NSFileModificationDate:[NSDate date]} ofItemAtPath:entry.path error:NULL];
     return YES;
 }
-BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object) {
-    return RKStoreObjectWithBudget(cache,key,object,512ull*1024*1024);
+NSURL *RKObjectCacheURL(void){
+    NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    return [support URLByAppendingPathComponent:@"RecompKit/ObjectCache-v1" isDirectory:YES];
 }
-BOOL RKStoreObjectWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget) {
+static NSArray<NSDictionary *> *CacheEntries(NSURL *cache,BOOL cleanPending){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if(!cache)return @[];
+    NSArray *children=[fm contentsOfDirectoryAtURL:cache includingPropertiesForKeys:nil options:0 error:NULL];
+    if(!children)return [fm fileExistsAtPath:cache.path]?nil:@[];
+    NSMutableArray *entries=[NSMutableArray array];
+    for(NSURL *child in children){
+        NSString *name=child.lastPathComponent;
+        if(cleanPending&&[name hasPrefix:@".pending-"]&&[[NSUUID alloc] initWithUUIDString:[name substringFromIndex:9]]){
+            if(![fm removeItemAtURL:child error:NULL])return nil;
+            continue;
+        }
+        if(!Entry(cache,name)||!RKProjectChild(cache,name,YES))continue;
+        NSURL *object=RKProjectChild(child,@"object.o",NO);
+        NSNumber *bytes=nil;
+        if(object&&![object getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL])return nil;
+        NSDictionary *attrs=[fm attributesOfItemAtPath:child.path error:NULL];
+        [entries addObject:@{@"key":name,@"bytes":bytes?:@0,@"date":attrs[NSFileModificationDate]?:NSDate.distantPast}];
+    }
+    return entries;
+}
+NSDictionary *RKObjectCacheStats(NSURL *cache){
+    NSArray *entries=CacheEntries(cache,NO);
+    if(!entries)return @{@"available":@NO};
+    unsigned long long total=0;
+    for(NSDictionary *entry in entries){
+        unsigned long long n=[entry[@"bytes"] unsignedLongLongValue];
+        if(n>ULLONG_MAX-total)return @{@"available":@NO};
+        total+=n;
+    }
+    return @{@"available":@YES,@"entries":@(entries.count),@"bytes":@(total)};
+}
+BOOL RKClearObjectCache(NSURL *cache){
+    if(!cache)return NO;
+    NSArray *entries=CacheEntries(cache,YES);
+    if(!entries)return NO;
+    NSFileManager *fm=NSFileManager.defaultManager;
+    BOOL ok=YES;
+    for(NSDictionary *entry in entries)if(![fm removeItemAtURL:Entry(cache,entry[@"key"]) error:NULL])ok=NO;
+    return ok;
+}
+static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long budget,BOOL evict){
     NSURL *entry=Entry(cache,key);
     if(!entry)return NO;
     NSFileManager *fm=NSFileManager.defaultManager;
     if(![fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:NULL])return NO;
     NSNumber *size=nil;
-    if(![object getResourceValue:&size forKey:NSURLFileSizeKey error:NULL]||!size.unsignedLongLongValue||
-       size.unsignedLongLongValue>64ull*1024*1024)return NO;
-    // Budget the final object bytes, excluding the entry being repaired.
-    // Remove that entry before staging, so replacement does not exceed the budget.
-    uint64_t used=0;NSArray *children=[fm contentsOfDirectoryAtURL:cache includingPropertiesForKeys:nil options:0 error:NULL];
-    if(!children)return NO;
-    for(NSURL *child in children){
-        if([child.lastPathComponent hasPrefix:@".pending-"]){[fm removeItemAtURL:child error:NULL];continue;}
-        if([child.lastPathComponent isEqualToString:key])continue;
-        if(!RKProjectChild(cache,child.lastPathComponent,YES))continue;
-        NSURL *candidate=RKProjectChild(child,@"object.o",NO);
-        NSNumber *bytes=nil;
-        if([candidate getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL]){
-            if(bytes.unsignedLongLongValue>budget-used)return NO;
-            used+=bytes.unsignedLongLongValue;
-        }
-    }
-    if(size.unsignedLongLongValue>budget-used)return NO;
+    if(![object getResourceValue:&size forKey:NSURLFileSizeKey error:NULL])return NO;
+    unsigned long long incoming=size.unsignedLongLongValue;
+    if(!incoming||incoming>64ull*1024*1024||incoming>budget)return NO;
     NSString *hash=RKFileSHA256(object);
     if(!hash)return NO;
-    // The old entry is disposable cache data, never a project input.
-    if([fm fileExistsAtPath:entry.path] && ![fm removeItemAtURL:entry error:NULL])return NO;
+    NSArray *entries=CacheEntries(cache,YES);
+    if(!entries)return NO;
+    unsigned long long used=0;
+    NSMutableArray *candidates=[NSMutableArray array];
+    for(NSDictionary *item in entries){
+        if([item[@"key"] isEqualToString:key])continue;
+        unsigned long long bytes=[item[@"bytes"] unsignedLongLongValue];
+        if(bytes>ULLONG_MAX-used)return NO;
+        used+=bytes;[candidates addObject:item];
+    }
+    if(used>budget-incoming&&!evict)return NO;
+    if(used>budget-incoming){
+        [candidates sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
+                                             [NSSortDescriptor sortDescriptorWithKey:@"key" ascending:YES]]];
+        for(NSDictionary *item in candidates){
+            if(used<=budget-incoming)break;
+            if(![fm removeItemAtURL:Entry(cache,item[@"key"]) error:NULL])return NO;
+            used-=[item[@"bytes"] unsignedLongLongValue];
+        }
+    }
+    if(used>budget-incoming)return NO;
+    // Remove only disposable cache entries; never project files. Leave room before staging.
+    if([fm fileExistsAtPath:entry.path]&&![fm removeItemAtURL:entry error:NULL])return NO;
     NSURL *tmp=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:nil error:NULL])return NO;
-    BOOL ok=[fm copyItemAtURL:object toURL:[tmp URLByAppendingPathComponent:@"object.o"] error:NULL] &&
+    BOOL ok=[fm copyItemAtURL:object toURL:[tmp URLByAppendingPathComponent:@"object.o"] error:NULL]&&
         [hash writeToURL:[tmp URLByAppendingPathComponent:@"sha256"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
     if(!ok)[fm removeItemAtURL:tmp error:NULL];
     return ok;
 }
-BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic) {
+BOOL RKStoreObject(NSURL *cache,NSString *key,NSURL *object){
+    return Store(cache,key,object,512ull*1024*1024,YES);
+}
+BOOL RKStoreObjectWithBudget(NSURL *cache,NSString *key,NSURL *object,unsigned long long budget){
+    return Store(cache,key,object,budget,NO);
+}
+BOOL RKStoreObjectEvictingWithBudget(NSURL *cache,NSString *key,NSURL *object,unsigned long long budget){
+    return Store(cache,key,object,budget,YES);
+}
+BOOL RKInstallBundledProject(NSURL *projects,NSURL *fixtures,NSString *folder,NSString **diagnostic){
     NSFileManager *fm=NSFileManager.defaultManager;
     if(diagnostic)*diagnostic=nil;
-    if(!projects||![fm createDirectoryAtURL:projects withIntermediateDirectories:YES attributes:nil error:NULL]){
+    if(!projects||!fixtures||!Match(folder,@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64)||
+        ![fm createDirectoryAtURL:projects withIntermediateDirectories:YES attributes:nil error:NULL]){
         if(diagnostic)*diagnostic=@"Cannot create Projects folder.";return NO;
     }
     struct stat st;
     if(lstat(projects.path.fileSystemRepresentation,&st)!=0||!S_ISDIR(st.st_mode)){
         if(diagnostic)*diagnostic=@"Projects must be a real directory, not a link.";return NO;
     }
-    // Never overwrite an existing example, including a partially edited project.
-    NSURL *example=[projects URLByAppendingPathComponent:@"Example" isDirectory:YES];
+    NSURL *example=[projects URLByAppendingPathComponent:folder isDirectory:YES];
     if([fm fileExistsAtPath:example.path])return YES;
     NSURL *staging=[projects URLByAppendingPathComponent:[@".example-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
-    BOOL ok=[fm createDirectoryAtURL:staging withIntermediateDirectories:NO attributes:nil error:NULL];
-    for(NSString *name in @[@"main.m",@"bridge.mm",@"helper.c",@"math.cpp",@"recompkit.json",@"factor.h"]){
-        if(!ok)break;
-        ok=[fm copyItemAtURL:[fixtures URLByAppendingPathComponent:name] toURL:[staging URLByAppendingPathComponent:name] error:NULL];
-    }
+    BOOL ok=[fm copyItemAtURL:fixtures toURL:staging error:NULL];
     if(ok)ok=[fm moveItemAtURL:staging toURL:example error:NULL];
-    if(!ok){[fm removeItemAtURL:staging error:NULL];if(diagnostic)*diagnostic=@"Cannot create Example project.";}
+    if(!ok){[fm removeItemAtURL:staging error:NULL];if(diagnostic)*diagnostic=[NSString stringWithFormat:@"Cannot create %@ project.",folder];}
     return ok;
+}
+BOOL RKInstallExample(NSURL *projects,NSURL *fixtures,NSString **diagnostic){
+    return RKInstallBundledProject(projects,fixtures,@"Example",diagnostic);
 }
