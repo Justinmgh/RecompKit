@@ -38,5 +38,5 @@ workflows:
           bash scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
           ccache --show-stats
     artifacts:
-      - dist/RecompKit-0.2.1-bootstrap.ipa
+      - dist/RecompKit-0.3.0-build5-bootstrap.ipa
       - dist/bootstrap.log
