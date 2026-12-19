@@ -32,6 +32,23 @@ class ExampleTests(unittest.TestCase):
             changed=compile_and_run(b'96\n')
             self.assertNotEqual(initial['helper.c'],changed['helper.c'])
             self.assertEqual(initial['math.cpp'],changed['math.cpp'])
+    def test_transitive_include_invalidation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            (root/'leaf.h').write_text('#define VALUE 3\n')
+            (root/'outer.h').write_text('#include "leaf.h"\n')
+            (root/'dependent.c').write_text('#include "outer.h"\nint dependent(void){return VALUE;}\n')
+            (root/'independent.c').write_text('int independent(void){return 9;}\n')
+            def preprocess():
+                return {name:hashlib.sha256(subprocess.check_output(
+                    ['cc','-E','-x','c',str(root/name)])).hexdigest()
+                    for name in ('dependent.c','independent.c')}
+            before=preprocess()
+            self.assertEqual(preprocess(),before)
+            (root/'leaf.h').write_text('#define VALUE 7\n')
+            after=preprocess()
+            self.assertNotEqual(before['dependent.c'],after['dependent.c'])
+            self.assertEqual(before['independent.c'],after['independent.c'])
     def test_versioned_artifact_references(self):
         name='RecompKit-0.5.0-build7-bootstrap.ipa'
         for path in ('scripts/package-linux.sh','scripts/bootstrap-macos.sh','.github/workflows/bootstrap-macos.yml','codemagic.yaml'):

@@ -32,7 +32,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
     report[@"completed_translation_units"]=@0;
     report[@"restart_policy"]=@"Re-run project; verified cached objects are reused. Archives and link are regenerated.";
 
-    report[@"cache_hits"]=@0;report[@"cache_misses"]=@0;report[@"cache_writes"]=@0;
+    report[@"cache_hits"]=@0;report[@"cache_misses"]=@0;report[@"cache_writes"]=@0;report[@"cache_store_failures"]=@0;
     // Only the serial builder owns this private temporary namespace.
     for(NSURL *old in [fm contentsOfDirectoryAtURL:fm.temporaryDirectory includingPropertiesForKeys:nil options:0 error:NULL]){
         NSString *oldName=old.lastPathComponent;
@@ -41,16 +41,18 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
     }
     NSURL *work=[fm.temporaryDirectory URLByAppendingPathComponent:[@"rk-build-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     NSURL *cache=RKObjectCacheURL();
-    report[@"cache_before"]=RKObjectCacheStats(cache);
     NSString *resources=NSBundle.mainBundle.resourcePath;
     NSString *clang=[resources stringByAppendingPathComponent:@"toolchain/bin/clang"];
     NSString *resourceDir=[resources stringByAppendingPathComponent:@"toolchain/lib/clang/22"];
     if(!saveReport(report,reportURL)||![fm createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:NULL]){
         *result=@"Cannot create project build workspace.";return nil;
     }
-    if(cache&&[fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:NULL])
-        [cache setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+    NSUInteger pending=0;
+    BOOL cacheReady=RKPrepareObjectCache(cache,&pending);
+    report[@"cache_recovery"]=@{@"available":@(cacheReady),@"pending_directories_removed":@(pending)};
+    if(cacheReady)[cache setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
     else cache=nil;
+    report[@"cache_before"]=RKObjectCacheStats(cache);
     @try {
         __block NSString *compilerHash=nil;
         int rc=stage(@"Project and compiler preflight",report,reportURL,^int{
@@ -118,6 +120,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             rc=stage([@"Object: " stringByAppendingString:source],report,reportURL,^int{
                 if(cache&&RKRestoreObject(cache,key,obj)){
                     report[@"cache_hits"]=@([report[@"cache_hits"] unsignedIntegerValue]+1);
+                    report[@"completed_translation_units"]=@(i+1);
                     fprintf(stderr,"cache hit\n");return 0;
                 }
                 report[@"cache_misses"]=@([report[@"cache_misses"] unsignedIntegerValue]+1);
@@ -125,13 +128,21 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                 NSArray *args=[base arrayByAddingObjectsFromArray:@[@"-c",@"-x",preLanguage,pre.path,@"-o",obj.path]];
                 int status=invoke(args,NO);
                 if(status)return status;
-                if(cache&&RKStoreObject(cache,key,obj))report[@"cache_writes"]=@([report[@"cache_writes"] unsignedIntegerValue]+1);
+                NSNumber *objectSize=nil;
+                if(!RKProjectChild(work,obj.lastPathComponent,NO)||
+                   ![obj getResourceValue:&objectSize forKey:NSURLFileSizeKey error:NULL]||!objectSize.unsignedLongLongValue){
+                    fprintf(stderr,"Compiler did not produce a nonempty regular object.\n");return 5;
+                }
+                if(cache){
+                    NSString *counter=RKStoreObject(cache,key,obj)?@"cache_writes":@"cache_store_failures";
+                    report[counter]=@([report[counter] unsignedIntegerValue]+1);
+                }
+                report[@"completed_translation_units"]=@(i+1);
                 return 0;
             });
             [fm removeItemAtURL:pre error:NULL];
             if(!rc){
                 objectBySource[source]=obj.path;
-                report[@"completed_translation_units"]=@(i+1);
             }
         }}
         if(compileFailure){*result=compileFailure;return nil;}
@@ -165,7 +176,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             });
             if(!rc)rc=stage(@"Publish static library",report,reportURL,^int{
                 NSURL *partial=[root URLByAppendingPathComponent:@"archive.partial"];
-                if(![fm copyItemAtURL:output toURL:partial error:NULL])return 9;
+                if(![fm copyItemAtURL:output toURL:partial error:NULL]){[fm removeItemAtURL:partial error:NULL];return 9;}
                 if(![RKFileSHA256(partial) isEqual:report[@"archive"][@"sha256"]]||
                    ![fm moveItemAtURL:partial toURL:candidate error:NULL]){
                     [fm removeItemAtURL:partial error:NULL];return 9;
