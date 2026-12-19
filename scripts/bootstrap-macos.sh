@@ -34,8 +34,11 @@ echo "Preflight: application source and SDK compatibility"
   trap 'rm -rf "$HOST_TEST"' EXIT
   xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tests/sdk_driver.m" -framework Foundation -o "$HOST_TEST/sdk-test"
   "$HOST_TEST/sdk-test"
+  xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declarations -I"$ROOT/src" "$ROOT/tests/project_driver.m" "$ROOT/src/rk_project.m" -framework Foundation -framework CoreFoundation -o "$HOST_TEST/project-test"
+  "$HOST_TEST/project-test"
+  bash "$ROOT/scripts/test-project-macos.sh" "$SDK" "$HOST_TEST"
 )
-"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -fsyntax-only -I"$UP" -I"$ROOT/src" "$ROOT/src/main.m"
+"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -fsyntax-only -I"$UP" -I"$ROOT/src" "$ROOT/src/main.m" "$ROOT/src/rk_project.m"
 "$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_macho.c"
 bash -n "$UP/build-recompkit.sh"
 (cd "$UP" && bash build-recompkit.sh && make SDK="$SDK")
@@ -48,7 +51,7 @@ export RK_CC="$(xcrun --find clang)" RK_LINKER="$(xcrun --find ld)"
 "$ROOT/scripts/package-linux.sh" "$SDK" "$UP"
 # Verify generated architecture and archive on macOS. This is not a device launch.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-unzip -q "$ROOT/dist/RecompKit-0.2.1-bootstrap.ipa" -d "$TMP"
+unzip -q "$ROOT/dist/RecompKit-0.3.0-build5-bootstrap.ipa" -d "$TMP"
 file "$TMP/Payload/RecompKit.app/RecompKit"
 xcrun vtool -show-build "$TMP/Payload/RecompKit.app/RecompKit"
 codesign --verify --strict "$TMP/Payload/RecompKit.app/RecompKit" || echo "Host ad-hoc check failed: re-sign with the normal installer and inspect the log."

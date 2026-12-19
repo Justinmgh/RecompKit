@@ -1,0 +1,94 @@
+#import "rk_project.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static void check(BOOL condition,const char *label){
+    if(!condition){fprintf(stderr,"FAIL: %s\n",label);exit(1);}
+}
+static void writeText(NSURL *url,NSString *text){
+    check([text writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:NULL],"write file");
+}
+static void writeManifest(NSURL *root,NSDictionary *value){
+    NSData *data=[NSJSONSerialization dataWithJSONObject:value options:0 error:NULL];
+    check(data&&[data writeToURL:[root URLByAppendingPathComponent:@"recompkit.json"] options:NSDataWritingAtomic error:NULL],"write manifest");
+}
+int main(void){
+    @autoreleasepool {
+        NSFileManager *fm=NSFileManager.defaultManager;
+        NSURL *temp=[fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
+        NSURL *root=[temp URLByAppendingPathComponent:@"project" isDirectory:YES];
+        NSURL *cache=[temp URLByAppendingPathComponent:@"cache" isDirectory:YES];
+        check([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL],"create project");
+        @try {
+            NSURL *source=[root URLByAppendingPathComponent:@"a.c"];
+            writeText(source,@"int x=1;");
+            NSMutableDictionary *d=[@{@"schema":@1,@"name":@"Example",@"bundle_id":@"dev.example.app",@"sources":@[@"a.c"]} mutableCopy];
+            NSString *why=nil;
+            check(!RKLoadProjectManifest(root,&why)&&why.length,"missing manifest");
+            writeManifest(root,d);
+            NSDictionary *valid=RKLoadProjectManifest(root,&why);
+            check(valid&&!why,"valid project");
+            check([valid[@"optimization"] isEqual:@"1"],"optimization default");
+            check([RKPreprocessedLanguage(RKSourceLanguage(@"main.mm")) isEqual:@"objective-c++-cpp-output"],"ObjC++ language");
+            d[@"sources"]=@[@"../a.c"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject traversal");
+            d[@"sources"]=@[@"a.c",@"a.c"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject duplicate");
+            d[@"sources"]=@[@"a.c"];d[@"schema"]=@YES;writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject boolean schema");
+            d[@"schema"]=@1;d[@"flags"]=@[@"-fplugin=evil"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject raw flags");
+            [d removeObjectForKey:@"flags"];d[@"bundle_id"]=@"dev.recompkit.builder";writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject reserved bundle");
+            d[@"bundle_id"]=@"dev.example.app";
+            d[@"defines"]=@{@"bad-key":@"x"};writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject bad macro");
+            [d removeObjectForKey:@"defines"];
+            NSURL *outside=[temp URLByAppendingPathComponent:@"outside.c"];writeText(outside,@"int y=1;");
+            NSURL *link=[root URLByAppendingPathComponent:@"link.c"];
+            check([fm createSymbolicLinkAtURL:link withDestinationURL:outside error:NULL],"create link");
+            d[@"sources"]=@[@"link.c"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject source symlink");
+            NSURL *dirLink=[root URLByAppendingPathComponent:@"dirlink"];
+            check([fm createSymbolicLinkAtURL:dirLink withDestinationURL:temp error:NULL],"create directory link");
+            d[@"sources"]=@[@"a.c"];d[@"include_dirs"]=@[@"dirlink"];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"reject directory symlink");
+            [d removeObjectForKey:@"include_dirs"];writeManifest(root,d);
+            check(RKLoadProjectManifest(root,&why)!=nil,"valid again");
+            NSString *k=RKCacheKey(@[@"abc",@"def"]);
+            check(k.length==64&&![k isEqual:RKCacheKey(@[@"ab",@"cdef"])],"framed cache key");
+            check(![k isEqual:RKCacheKey(@[@"abc",@"changed"])],"changed input changes key");
+            NSURL *obj=[temp URLByAppendingPathComponent:@"a.o"],*dest=[temp URLByAppendingPathComponent:@"restored.o"];
+            writeText(obj,@"object bytes");
+            check(!RKRestoreObject(cache,k,dest),"empty cache misses");
+            check(RKStoreObject(cache,k,obj),"store cache entry");
+            check(RKRestoreObject(cache,k,dest),"restore cache entry");
+            check([RKFileSHA256(dest) isEqual:RKFileSHA256(obj)],"restored content");
+            check([fm removeItemAtURL:dest error:NULL],"remove destination");
+            NSURL *entry=[cache URLByAppendingPathComponent:k];
+            writeText([entry URLByAppendingPathComponent:@"object.o"],@"corrupted bytes");
+            check(!RKRestoreObject(cache,k,dest),"corruption misses");
+            check(RKStoreObject(cache,k,obj),"repair corrupted cache");
+            check(RKRestoreObject(cache,k,dest),"restore repaired object");
+            check(!RKStoreObject(cache,@"../unsafe",obj),"reject unsafe cache key");
+            // A tiny test budget exercises the production 512 MiB policy without allocating large files.
+            NSURL *limited=[temp URLByAppendingPathComponent:@"limited-cache" isDirectory:YES];
+            NSURL *other=[temp URLByAppendingPathComponent:@"other.o"];
+            writeText(other,@"1234");
+            NSString *k2=RKCacheKey(@[@"second"]),*k3=RKCacheKey(@[@"third"]);
+            check(RKStoreObjectWithBudget(limited,k,obj,16),"store first 12 bytes");
+            check(RKStoreObjectWithBudget(limited,k2,other,16),"fill remaining 4 bytes");
+            NSURL *limitedEntry=[limited URLByAppendingPathComponent:k];
+            writeText([limitedEntry URLByAppendingPathComponent:@"object.o"],@"badbadbadbad");
+            NSURL *repaired=[temp URLByAppendingPathComponent:@"repaired.o"];
+            check(!RKRestoreObject(limited,k,repaired),"corrupted full cache misses");
+            check(RKStoreObjectWithBudget(limited,k,obj,16),"same-size repair at capacity");
+            check(RKRestoreObject(limited,k,repaired),"repair at capacity restores object");
+            check(!RKStoreObjectWithBudget(limited,k3,other,16),"new entry cannot exceed capacity");
+            check(!RKStoreObjectWithBudget(limited,k2,obj,16),"larger replacement cannot exceed capacity");
+            check(RKRestoreObject(limited,k2,[temp URLByAppendingPathComponent:@"other-restored.o"]),"rejected replacement preserves old entry");
+            puts("Project manifest and persistent object cache regression checks passed");
+        } @finally {[fm removeItemAtURL:temp error:NULL];}
+    }
+    return 0;
+}

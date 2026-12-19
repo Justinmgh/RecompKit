@@ -1,8 +1,8 @@
 # Milestones
 0. Verify embedded LLVM and license; pin dependency.
 1. **Passed (2026-12-19, v0.2.1 build 4):** device bootstrap, direct local SDK folder access, four-language build, Mach-O, exported IPA, signed launch confirmed by tester. 14/14 suite steps passed in 1.54 s. Airplane-mode/JIT-toggle state was not independently recorded.
-2. **Next — Manifest v1:** explicit compiler/link arguments, source dependencies, safe paths, deterministic output; no arbitrary shell actions.
-3. Repeat builds, content-addressed object cache keyed by source/preprocessed headers, flags, SDK and compiler; atomic cache writes and interruption recovery.
+2. **Implemented in v0.3.0 source, device test pending — Manifest v1:** local project folders, structured allowlisted build options, explicit sources, path validation; no arbitrary shell actions.
+3. **Implemented in v0.3.0 source, device test pending:** preprocessed-content object cache, compiler/SDK/flag identity, checksum validation, atomic cache entries, rerun after interruption. Cache capacity and large workloads require additional testing.
 4. Measure RSS, thermal state, duration and disk use. The current upstream wrapper explicitly disallows concurrent calls, so start serial; only enable parallel compiler contexts after isolation/reentrancy is demonstrated.
 5. Prebuild reusable authorized iOS libraries: SDL3, glslang, SPIRV-Tools, FFmpeg and others; import MoltenVK framework. No game files bundled.
 6. BO3 integration: host-generated manifest from CMake, Objective-C++, C++20, framework packaging and weak-linked SDK calls; compare output with established CI. Keep original pipeline intact.

@@ -1,0 +1,136 @@
+#pragma once
+// Included after main.m's serial invoke(), stage() and saveReport() helpers.
+
+static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSURL *root,
+                          NSMutableDictionary *report, NSURL *reportURL, NSString **result) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *diagnostic=nil;
+    NSDictionary *manifest=RKLoadProjectManifest(project,&diagnostic);
+    if(!manifest){*result=diagnostic?:@"Invalid manifest.";return nil;}
+    report[@"manifest"]=manifest;report[@"mode"]=@"project";
+    NSArray *sources=manifest[@"sources"];
+    report[@"cache_hits"]=@0;report[@"cache_misses"]=@0;report[@"cache_writes"]=@0;
+    // Only the serial builder owns this private temporary namespace.
+    for(NSURL *old in [fm contentsOfDirectoryAtURL:fm.temporaryDirectory includingPropertiesForKeys:nil options:0 error:NULL]){
+        NSString *oldName=old.lastPathComponent;
+        if([oldName hasPrefix:@"rk-build-"]&&[[NSUUID alloc] initWithUUIDString:[oldName substringFromIndex:9]])
+            [fm removeItemAtURL:old error:NULL];
+    }
+    NSURL *work=[fm.temporaryDirectory URLByAppendingPathComponent:[@"rk-build-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSURL *support=[fm URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *cache=[support URLByAppendingPathComponent:@"RecompKit/ObjectCache-v1" isDirectory:YES];
+    NSString *resources=NSBundle.mainBundle.resourcePath;
+    NSString *clang=[resources stringByAppendingPathComponent:@"toolchain/bin/clang"];
+    NSString *resourceDir=[resources stringByAppendingPathComponent:@"toolchain/lib/clang/22"];
+    if(!saveReport(report,reportURL)||![fm createDirectoryAtURL:work withIntermediateDirectories:YES attributes:nil error:NULL]){
+        *result=@"Cannot create project build workspace.";return nil;
+    }
+    if(cache&&[fm createDirectoryAtURL:cache withIntermediateDirectories:YES attributes:nil error:NULL])
+        [cache setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
+    else cache=nil;
+    @try {
+        __block NSString *compilerHash=nil;
+        int rc=stage(@"Project and compiler preflight",report,reportURL,^int{
+            if(![RKSDKVersion(sdk,NULL) isEqualToString:sdkVersion]||![fm isReadableFileAtPath:[resourceDir stringByAppendingPathComponent:@"include/stddef.h"]]){
+                fprintf(stderr,"SDK changed or resource headers unavailable. Reload the SDK before retrying.\n");return 2;
+            }
+            compilerHash=RKFileSHA256(NSBundle.mainBundle.executableURL);
+            if(!compilerHash){fprintf(stderr,"Cannot hash installed compiler binary.\n");return 2;}
+            return 0;
+        });
+        NSMutableArray<NSString *> *objects=[NSMutableArray array];
+        NSArray *common=@[clang,@"-target",@"arm64-apple-ios16.0",@"-isysroot",sdk.path,@"-resource-dir",resourceDir,
+                          [@"-O" stringByAppendingString:manifest[@"optimization"]],@"-fno-modules"];
+        NSMutableArray *ppFlags=[NSMutableArray array];
+        for(NSString *include in manifest[@"include_dirs"]){
+            NSURL *dir=RKProjectChild(project,include,YES);
+            if(!dir){*result=@"Include directory disappeared.";return nil;}
+            [ppFlags addObjectsFromArray:@[@"-I",dir.path]];
+        }
+        NSDictionary *defines=manifest[@"defines"];
+        for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
+            [ppFlags addObject:[NSString stringWithFormat:@"-D%@=%@",key,defines[key]]];
+        for(NSUInteger i=0;i<sources.count&&!rc;i++){
+            NSString *source=sources[i];
+            NSURL *input=RKProjectChild(project,source,NO);
+            if(!input){*result=[NSString stringWithFormat:@"Source disappeared: %@",source];return nil;}
+            NSString *lang=RKSourceLanguage(source),*preLanguage=RKPreprocessedLanguage(lang);
+            NSURL *pre=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.pp",(unsigned long)i]];
+            NSURL *obj=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o",(unsigned long)i]];
+            NSMutableArray *langFlags=[NSMutableArray array];
+            if([lang containsString:@"++"])[langFlags addObject:@"-std=c++20"];
+            else if([lang isEqualToString:@"c"])[langFlags addObject:@"-std=c17"];
+            if([lang hasPrefix:@"objective-c"])[langFlags addObject:@"-fobjc-arc"];
+            NSArray *base=[common arrayByAddingObjectsFromArray:langFlags];
+            NSArray *preArgs=[[[base arrayByAddingObjectsFromArray:ppFlags] arrayByAddingObjectsFromArray:@[@"-E",@"-x",lang,input.path,@"-o",pre.path]] copy];
+            rc=stage([@"Preprocess: " stringByAppendingString:source],report,reportURL,^int{
+                return invoke(preArgs,NO);
+            });
+            if(rc)break;
+            NSString *preHash=RKFileSHA256(pre);
+            if(!preHash){*result=@"Cannot hash preprocessed input.";return nil;}
+            // Compile the actual bytes that were hashed, not a second read of mutable headers.
+            // Cache key includes compiler binary, SDK identity, language and all relevant args.
+            NSArray *keyFields=[@[@"RecompKit-object-v1",compilerHash,sdkVersion,sdk.path,lang,preLanguage,input.path,preHash] arrayByAddingObjectsFromArray:[base arrayByAddingObjectsFromArray:ppFlags]];
+            NSString *key=RKCacheKey(keyFields);
+            if(!key){*result=@"Cannot compute object cache key.";return nil;}
+            rc=stage([@"Object: " stringByAppendingString:source],report,reportURL,^int{
+                if(cache&&RKRestoreObject(cache,key,obj)){
+                    report[@"cache_hits"]=@([report[@"cache_hits"] unsignedIntegerValue]+1);
+                    fprintf(stderr,"cache hit\n");return 0;
+                }
+                report[@"cache_misses"]=@([report[@"cache_misses"] unsignedIntegerValue]+1);
+                fprintf(stderr,"cache miss\n");
+                NSArray *args=[base arrayByAddingObjectsFromArray:@[@"-c",@"-x",preLanguage,pre.path,@"-o",obj.path]];
+                int status=invoke(args,NO);
+                if(status)return status;
+                if(cache&&RKStoreObject(cache,key,obj))report[@"cache_writes"]=@([report[@"cache_writes"] unsignedIntegerValue]+1);
+                return 0;
+            });
+            [fm removeItemAtURL:pre error:NULL];
+            if(!rc)[objects addObject:obj.path];
+        }
+        NSString *name=manifest[@"name"];
+        NSURL *binary=[work URLByAppendingPathComponent:name];
+        if(!rc)rc=stage(@"Link project ARM64 executable",report,reportURL,^int{
+            NSMutableArray *args=[@[@"ld",@"-arch",@"arm64",@"-platform_version",@"ios",@"16.0",sdkVersion,
+                                      @"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o",binary.path] mutableCopy];
+            [args addObjectsFromArray:objects];
+            for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
+            [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
+            return invoke(args,YES);
+        });
+        if(!rc)rc=stage(@"Validate project executable",report,reportURL,^int{
+            rk_macho_info info;
+            if(rk_macho_check(binary.fileSystemRepresentation,&info))return 4;
+            report[@"macho"]=@{@"platform":@(info.platform),@"minos_encoded":@(info.minos),@"sdk_encoded":@(info.sdk),@"signature_command_present":@(info.has_signature)};
+            return 0;
+        });
+        NSURL *candidate=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@-%@.ipa",name,manifest[@"version"],root.lastPathComponent]];
+        if(!rc)rc=stage(@"Package project IPA",report,reportURL,^int{
+            NSURL *plist=[work URLByAppendingPathComponent:@"Info.plist"];
+            NSArray *orient=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationLandscapeLeft",@"UIInterfaceOrientationLandscapeRight"];
+            NSDictionary *info=@{@"CFBundleIdentifier":manifest[@"bundle_id"],@"CFBundleName":name,@"CFBundleDisplayName":name,
+                @"CFBundleExecutable":name,@"CFBundlePackageType":@"APPL",@"CFBundleVersion":manifest[@"build"],@"CFBundleShortVersionString":manifest[@"version"],
+                @"MinimumOSVersion":@"16.0",@"UIDeviceFamily":@[@1,@2],@"CFBundleSupportedPlatforms":@[@"iPhoneOS"],@"UILaunchScreen":@{},
+                @"UISupportedInterfaceOrientations":orient,@"UISupportedInterfaceOrientations~ipad":[orient arrayByAddingObject:@"UIInterfaceOrientationPortraitUpsideDown"]};
+            NSData *p=[NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+            if(!p||![p writeToURL:plist options:NSDataWritingAtomic error:NULL])return 7;
+            NSString *baseName=[NSString stringWithFormat:@"Payload/%@.app/",name];
+            NSString *execEntry=[baseName stringByAppendingString:name],*plistEntry=[baseName stringByAppendingString:@"Info.plist"];
+            NSURL *temp=[root URLByAppendingPathComponent:@"package.partial"];
+            rk_zip_entry entries[]={{execEntry.UTF8String,binary.fileSystemRepresentation},{plistEntry.UTF8String,plist.fileSystemRepresentation}};
+            if(rk_zip_store(temp.fileSystemRepresentation,entries,2))return 8;
+            NSString *hash=RKFileSHA256(temp);
+            if(!hash||![fm moveItemAtURL:temp toURL:candidate error:NULL]){
+                [fm removeItemAtURL:temp error:NULL];return 8;
+            }
+            report[@"ipa_sha256"]=hash;return 0;
+        });
+        if(rc){*result=[NSString stringWithFormat:@"Project build stopped (exit %d). Export diagnostics; restart the app before retrying a failed link.",rc];return nil;}
+        *result=[NSString stringWithFormat:@"Project built: %@. Cache hits %@, misses %@. Export and sign IPA with your usual installer.",name,report[@"cache_hits"],report[@"cache_misses"]];
+        return candidate;
+    } @finally {
+        [fm removeItemAtURL:work error:NULL];
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "name": "RKExample",
+  "bundle_id": "dev.recompkit.example",
+  "version": "1.0",
+  "build": "1",
+  "sources": [
+    "helper.c",
+    "math.cpp",
+    "main.m",
+    "bridge.mm"
+  ],
+  "defines": {
+    "RK_MULTIPLIER": "12"
+  },
+  "optimization": "1",
+  "frameworks": [
+    "UIKit",
+    "Foundation"
+  ]
+}
