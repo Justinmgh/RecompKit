@@ -45,21 +45,32 @@ static int scan(FILE *f,uint32_t size,uint32_t member,Table *t){
         else if(type==0x24||type==0x2f||type==0x30)return -1;
         pos+=len;left-=len;
     }
-    if(left||!found||!platform||nsyms>MAX_SYMBOLS||strsize>MAX_NAMES)return -1;
+    if(left||!platform)return -1;
+    if(!found)return 0; /* Symbol-free objects may omit LC_SYMTAB. */
+    if(nsyms>MAX_SYMBOLS||strsize>MAX_NAMES)return -1;
     uint64_t symsize=(uint64_t)nsyms*16;
-    if(symoff<pos||stroff<pos||symoff>size||stroff>size||symsize>size-symoff||strsize>size-stroff||
+    if((symoff<pos&&(symsize||symoff))||(stroff<pos&&(strsize||stroff))||symoff>size||stroff>size||symsize>size-symoff||strsize>size-stroff||
        (symsize&&strsize&&symoff<(uint64_t)stroff+strsize&&stroff<(uint64_t)symoff+symsize))return -1;
     if(!nsyms)return 0;
     if(!strsize)return -1;
     unsigned char *syms=malloc((size_t)symsize);char *str=malloc(strsize);int rc=-1;
     if(!syms||!str||at(f,symoff,syms,(size_t)symsize)||at(f,stroff,str,strsize))goto out;
+    /* Any offset before or at the last NUL has a terminator. This avoids
+       scanning long names repeatedly for non-indexed symbols. */
+    size_t terminated=strsize;
+    while(terminated&&str[terminated-1])terminated--;
     for(uint32_t i=0;i<nsyms;i++){
-        const unsigned char *s=syms+16u*i;unsigned type=s[4];
+        const unsigned char *s=syms+16u*i;unsigned type=s[4],kind=type&0x0e;
+        uint32_t off=u32(s);
+        if(off>=terminated)goto out;
+        if(!(type&0xe0)&&kind==0x0a){ /* N_INDR: n_value is a string-table offset. */
+            uint64_t target=(uint64_t)u32(s+8)|((uint64_t)u32(s+12)<<32);
+            if(target>=terminated||!str[target])goto out;
+        }
         if((type&0xe0)||!(type&1))continue; /* debugging/local */
-        unsigned kind=type&0x0e;
         if(kind==0&&!u32(s+8)&&!u32(s+12))continue; /* undefined, not common */
         if(kind!=0&&kind!=2&&kind!=0x0a&&kind!=0x0e)continue;
-        uint32_t off=u32(s);if(!off||off>=strsize)goto out;
+        if(!off)goto out;
         const char *end=memchr(str+off,0,strsize-off);if(!end||end==str+off||append(t,member,str+off,(size_t)(end-(str+off))))goto out;
     }
     rc=0;
