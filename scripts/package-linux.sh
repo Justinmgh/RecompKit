@@ -42,15 +42,16 @@ LIBS=("$UP/llvm-ios-build/lib/"*.a)
 (("${#LIBS[@]}">0))
 test -f "$UP/out/libioscc.a"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_archive.c" -o "$BUILD/rk_archive.o"
-"$LINKER" -arch arm64 -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -adhoc_codesign -dead_strip -o "$APP/RecompKit" "$BUILD/main.o" "$BUILD/rk_project.o" "$BUILD/rk_zip.o" "$BUILD/rk_macho.o" "$BUILD/rk_archive.o" "$UP/out/libioscc.a" "${LIBS[@]}" -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework CoreFoundation -framework Security -lSystem -lobjc -lc++
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_archive_write.c" -o "$BUILD/rk_archive_write.o"
+"$LINKER" -arch arm64 -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -adhoc_codesign -dead_strip -o "$APP/RecompKit" "$BUILD/main.o" "$BUILD/rk_project.o" "$BUILD/rk_zip.o" "$BUILD/rk_macho.o" "$BUILD/rk_archive.o" "$BUILD/rk_archive_write.o" "$UP/out/libioscc.a" "${LIBS[@]}" -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework CoreFoundation -framework Security -lSystem -lobjc -lc++
 python3 - "$APP/Info.plist" <<'PY'
 import plistlib,sys
 orient=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']
-d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='6',CFBundleShortVersionString='0.4.0',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
+d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='7',CFBundleShortVersionString='0.5.0',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
 d['UISupportedInterfaceOrientations~ipad']=orient+['UIInterfaceOrientationPortraitUpsideDown']
 with open(sys.argv[1],'wb') as f: plistlib.dump(d,f)
 PY
-python3 - "$BUILD" "$OUT/RecompKit-0.4.0-build6-bootstrap.ipa" <<'PY'
+python3 - "$BUILD" "$OUT/RecompKit-0.5.0-build7-bootstrap.ipa" <<'PY'
 import pathlib,sys,zipfile
 root=pathlib.Path(sys.argv[1])
 out=pathlib.Path(sys.argv[2]); temp=out.with_suffix('.tmp')
@@ -62,4 +63,4 @@ with zipfile.ZipFile(temp) as z:
     assert 'Payload/RecompKit.app/RecompKit' in z.namelist()
 temp.replace(out)
 PY
-echo "Created $OUT/RecompKit-0.4.0-build6-bootstrap.ipa; re-sign before installing."
+echo "Created $OUT/RecompKit-0.5.0-build7-bootstrap.ipa; re-sign before installing."
