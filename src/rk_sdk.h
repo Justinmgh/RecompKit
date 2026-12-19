@@ -8,7 +8,8 @@ static inline NSURL *RKLocalSDKURL(NSURL *documents) {
     NSFileManager *fm=NSFileManager.defaultManager;
     for (NSString *name in @[@"SDK",@"iPhoneOS-SDK",@"iPhoneOS.sdk"]) {
         NSURL *candidate=[documents URLByAppendingPathComponent:name isDirectory:YES];
-        if ([fm fileExistsAtPath:candidate.path]) return candidate;
+        BOOL directory=NO;
+        if ([fm fileExistsAtPath:candidate.path isDirectory:&directory] && directory) return candidate;
     }
     return nil;
 }
