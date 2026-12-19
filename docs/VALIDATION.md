@@ -49,3 +49,6 @@
 - After Copilot review: 50/50 Linux tests passed, including validation of every symbol name, 64-bit indirect alias target bounds and termination, symbol-free objects without LC_SYMTAB, and empty symbol tables. Actual macOS and iPad build validation remains pending.
 - New macOS preflight generates real ARM64 iOS objects, produces archives with the exact portable writer, compares deterministic outputs, and links both a multi-member archive and dependent archives using Apple's device linker. New Foundation loader tests check product types and source targets. Apple runner and iPad validation are pending.
 - Device self-test gains an isolated 8-byte cache eviction/clear check. No real user cache data is altered by this test.
+
+## Host parser fuzzing (Linux only, not device validation)
+- `tests/test_parser_fuzz.py` builds `rk_macho.c` and `rk_archive.c` with ASan/UBSan and runs 4,000 deterministic mutations per parser (bit flips, byte overwrites, truncation, 32-bit field overwrites). One-off run of 200,000 mutations each: no sanitizer findings or crashes (13,259 Mach-O and 31,589 archive mutants still accepted, so valid-path code was exercised). `rk_zip.c` is a writer and is not covered. This is not coverage-guided fuzzing.
