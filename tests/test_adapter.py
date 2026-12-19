@@ -18,6 +18,9 @@ class AdapterTests(unittest.TestCase):
     def test_macos(self):
         s=adapt(SAMPLE,'macos')
         self.assertIn('set(CMAKE_SYSTEM_NAME iOS)',s)
+        self.assertIn('set(CMAKE_MACOSX_BUNDLE OFF)',s)
+        self.assertIn('-DCLANG_BUILD_TOOLS=OFF',s)
+        self.assertEqual(s.count('-DCLANG_BUILD_TOOLS=OFF'),1)
         self.assertNotIn('-fuse-ld=lld',s)
         self.assertNotIn('LLVM_USE_LINKER',s)
         self.assertEqual(s.count('-DCMAKE_CXX_COMPILER_LAUNCHER'),2)
