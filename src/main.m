@@ -1,0 +1,225 @@
+#import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include "ioscc.h"
+#include "rk_zip.h"
+#include "rk_macho.h"
+#import <CommonCrypto/CommonDigest.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdint.h>
+
+static int invoke(NSArray<NSString *> *args, BOOL link) {
+    size_t n=args.count;
+    const char **argv=calloc(n+1,sizeof(char*));
+    if(!argv)return 126;
+    for(NSUInteger i=0;i<n;i++)argv[i]=[args[i] UTF8String];
+    int status=link?ioscc_ld((int)n,argv):ioscc_cc((int)n,argv);
+    free(argv);return status;
+}
+static NSString *digest(NSString *path) {
+    FILE *f=fopen(path.fileSystemRepresentation,"rb");if(!f)return nil;
+    CC_SHA256_CTX c; CC_SHA256_Init(&c);
+    unsigned char buf[65536],md[CC_SHA256_DIGEST_LENGTH];size_t n;
+    while((n=fread(buf,1,sizeof(buf),f)))CC_SHA256_Update(&c,buf,(CC_LONG)n);
+    BOOL error=ferror(f)!=0;fclose(f);if(error)return nil;
+    CC_SHA256_Final(md,&c);NSMutableString *hex=[NSMutableString string];
+    for(size_t i=0;i<sizeof(md);i++)[hex appendFormat:@"%02x",md[i]];
+    return hex;
+}
+static BOOL saveReport(NSMutableDictionary *report,NSURL *url){
+    NSData *d=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
+    return d&&[d writeToURL:url options:NSDataWritingAtomic error:nil];
+}
+static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^work)(void)){
+    NSMutableArray *steps=report[@"steps"];
+    NSMutableDictionary *step=[@{@"name":name,@"status":@"running"} mutableCopy];
+    [steps addObject:step];if(!saveReport(report,url))return 126;
+    fprintf(stderr,"\n== %s ==\n",name.UTF8String);fflush(stderr);
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    int rc=work();
+    step[@"seconds"]=@(NSProcessInfo.processInfo.systemUptime-start);
+    step[@"exit_code"]=@(rc);step[@"status"]=rc?@"failed":@"passed";
+    fprintf(stderr,"exit=%d (%.3fs)\n",rc,[step[@"seconds"] doubleValue]);fflush(stderr);
+    return saveReport(report,url)?rc:126;
+}
+@interface RKController : UIViewController <UIDocumentPickerDelegate>
+@property(nonatomic,strong) UIButton *selectButton,*buildButton,*exportButton,*diagnosticsButton;
+@property(nonatomic,strong) UITextView *log;
+@property(nonatomic,strong) NSURL *selectedSDK,*ipa,*lastReport,*lastLog;
+@property(nonatomic,strong) NSString *sdkVersion;
+@property(nonatomic) BOOL busy;
+@end
+@implementation RKController
+- (UIButton *)button:(NSString *)title action:(SEL)action {
+    UIButton *b=[UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=UIColor.systemBackgroundColor;
+    self.title=@"RecompKit";
+    self.selectButton=[self button:@"1. Import SDK folder" action:@selector(pick)];
+    self.buildButton=[self button:@"2. Run complete offline build suite" action:@selector(start)];
+    self.exportButton=[self button:@"3. Export IPA" action:@selector(exportIPA)];
+    self.diagnosticsButton=[self button:@"Export diagnostics" action:@selector(exportDiagnostics)];
+    self.buildButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
+    self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
+    self.log.text=@"Native compiler prototype — no JIT. Select a personally authorized iPhoneOS SDK folder. Runs C, C++20, Objective-C and Objective-C++ plus cold/incremental link and a deliberate compiler error. Export the final IPA and sign it with your normal installer.\n";
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.selectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.log]];
+    stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
+    [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
+}
+- (void)append:(NSString *)line {self.log.text=[self.log.text stringByAppendingFormat:@"%@\n",line];[self.log scrollRangeToVisible:NSMakeRange(self.log.text.length,0)];}
+- (void)pick {
+    UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTType.folder] asCopy:NO];p.delegate=self;[self presentViewController:p animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *url=urls.firstObject;if(!url)return;
+    BOOL scoped=[url startAccessingSecurityScopedResource];NSError *err=nil;
+    NSData *data=[NSData dataWithContentsOfURL:[url URLByAppendingPathComponent:@"SDKSettings.json"] options:0 error:&err];
+    NSDictionary *settings=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:&err]:nil;
+    NSString *version=[settings isKindOfClass:NSDictionary.class]?settings[@"Version"]:nil;
+    NSRegularExpression *regex=[NSRegularExpression regularExpressionWithPattern:@"^[0-9]+(\\.[0-9]+){1,2}$" options:0 error:nil];
+    BOOL valid=[version isKindOfClass:NSString.class]&&[regex numberOfMatchesInString:version options:0 range:NSMakeRange(0,version.length)]==1;
+    valid=valid&&version.integerValue>=16&&[[NSFileManager defaultManager] fileExistsAtPath:[[url URLByAppendingPathComponent:@"System/Library/Frameworks/UIKit.framework/UIKit.tbd"] path]];
+    if(scoped)[url stopAccessingSecurityScopedResource];
+    if(!valid){[self append:@"Invalid SDK: SDKSettings.json and UIKit.tbd required."];return;}
+    self.selectedSDK=url;self.sdkVersion=version;self.buildButton.enabled=YES;[self append:[NSString stringWithFormat:@"SDK selected: %@",version]];
+}
+- (void)start {
+    if(self.busy||!self.selectedSDK)return;
+    self.busy=YES;self.selectButton.enabled=NO;self.buildButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
+    [self append:@"Starting sequential compiler on a dedicated 16 MiB stack…"];
+    NSThread *t=[[NSThread alloc] initWithTarget:self selector:@selector(runBuild) object:nil];t.stackSize=16*1024*1024;[t start];
+}
+- (void)runBuild {
+ @autoreleasepool {
+    NSURL *sdk=self.selectedSDK;
+    BOOL scoped=[sdk startAccessingSecurityScopedResource];
+    NSURL *root=[[[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:[@"Builds/" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    NSFileManager *fm=NSFileManager.defaultManager; NSError *error=nil;
+    NSString *result=nil;NSURL *ipa=nil;int saved=-1, fd=-1;
+    NSURL *logURL=[root URLByAppendingPathComponent:@"build.log"];
+    NSURL *reportURL=[root URLByAppendingPathComponent:@"report.json"];
+    NSProcessInfo *pi=NSProcessInfo.processInfo;
+    NSMutableDictionary *report=[@{@"schema":@1,@"recompkit":@"0.2.1",@"sdk":self.sdkVersion?:@"unknown",
+       @"compiler":([NSString stringWithUTF8String:ioscc_version()?:"unknown"]?:@"unknown"),@"os":pi.operatingSystemVersionString,@"physical_memory_bytes":@(pi.physicalMemory),
+       @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",
+       @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
+    NSTimeInterval started=pi.systemUptime;
+    BOOL ok=[fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:&error]&&saveReport(report,reportURL);
+    if(ok){fd=open(logURL.fileSystemRepresentation,O_CREAT|O_WRONLY|O_TRUNC,0600);saved=dup(STDERR_FILENO);if(fd<0||saved<0||dup2(fd,STDERR_FILENO)<0)ok=NO;}
+    @try {
+      if(!ok){result=error.localizedDescription?:@"Cannot create build report";}
+      else {
+        NSString *resources=NSBundle.mainBundle.resourcePath;
+        NSString *clang=[resources stringByAppendingPathComponent:@"toolchain/bin/clang"];
+        NSString *resourceDir=[resources stringByAppendingPathComponent:@"toolchain/lib/clang/22"];
+        NSArray *names=@[@"helper.c",@"math.cpp",@"main.m",@"bridge.mm"];
+        NSArray *langs=@[@"c",@"c++",@"objective-c",@"objective-c++"];
+        NSArray *flags=@[@[],@[@"-std=c++20",@"-DRK_MULTIPLIER=6"],@[@"-fobjc-arc"],@[@"-std=c++20",@"-fobjc-arc"]];
+        NSMutableArray<NSString *> *objects=[NSMutableArray array];
+        NSArray *common=@[clang,@"-target",@"arm64-apple-ios16.0",@"-isysroot",sdk.path,@"-resource-dir",resourceDir,@"-O1",@"-c"];
+        NSString *binary=[[root URLByAppendingPathComponent:@"LocalTest"] path];
+        NSString *cold=[[root URLByAppendingPathComponent:@"ColdTest"] path];
+        NSArray *linkPrefix=@[@"ld",@"-arch",@"arm64",@"-platform_version",@"ios",@"16.0",self.sdkVersion,@"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o"];
+        NSArray *linkSuffix=@[@"-framework",@"UIKit",@"-framework",@"Foundation",@"-lSystem",@"-lobjc",@"-lc++"];
+        int rc=stage(@"SDK and compiler resource preflight",report,reportURL,^int{
+           for(NSString *path in @[[sdk.path stringByAppendingPathComponent:@"System/Library/Frameworks/UIKit.framework/UIKit.tbd"],
+               [resourceDir stringByAppendingPathComponent:@"include/stddef.h"],[resources stringByAppendingPathComponent:@"fixtures/math.cpp"]])
+             if(![fm isReadableFileAtPath:path])return 2;
+           return 0;
+        });
+        if(!rc)rc=stage(@"Expected syntax-error diagnostic",report,reportURL,^int{
+           NSString *bad=[[root URLByAppendingPathComponent:@"bad.c"] path],*badObj=[[root URLByAppendingPathComponent:@"bad.o"] path];
+           if(![@"int broken( {" writeToFile:bad atomically:YES encoding:NSUTF8StringEncoding error:nil])return 2;
+           int failed=invoke([common arrayByAddingObjectsFromArray:@[@"-x",@"c",bad,@"-o",badObj]],NO);
+           return failed==1?0:3;
+        });
+        for(NSUInteger i=0;i<names.count&&!rc;i++){
+            NSString *source=[resources stringByAppendingPathComponent:[@"fixtures/" stringByAppendingString:names[i]]];
+            NSString *obj=[[root URLByAppendingPathComponent:[names[i] stringByAppendingString:@".o"]] path];
+            [objects addObject:obj];
+            NSArray *args=[[[common arrayByAddingObjectsFromArray:@[@"-x",langs[i]]] arrayByAddingObjectsFromArray:flags[i]] arrayByAddingObjectsFromArray:@[source,@"-o",obj]];
+            rc=stage([@"Cold compile: " stringByAppendingString:names[i]],report,reportURL,^int{return invoke(args,NO);});
+        }
+        if(!rc)rc=stage(@"Cold link ARM64 device executable",report,reportURL,^int{
+           return invoke([[[linkPrefix arrayByAddingObject:cold] arrayByAddingObjectsFromArray:objects] arrayByAddingObjectsFromArray:linkSuffix],YES);
+        });
+        if(!rc)rc=stage(@"Inspect cold Mach-O",report,reportURL,^int{rk_macho_info info;return rk_macho_check(cold.fileSystemRepresentation,&info)==0?0:4;});
+        NSMutableDictionary *before=[NSMutableDictionary dictionary];
+        if(!rc)rc=stage(@"Hash all four cold object files",report,reportURL,^int{
+           for(NSString *o in objects){NSString *hash=digest(o);if(!hash)return 5;before[o.lastPathComponent]=hash;}
+           report[@"cold_object_hashes"]=before;return 0;
+        });
+        if(!rc)rc=stage(@"Incremental demo: rebuild only math.cpp (6 to 12)",report,reportURL,^int{
+           NSString *source=[resources stringByAppendingPathComponent:@"fixtures/math.cpp"];
+           return invoke([common arrayByAddingObjectsFromArray:@[@"-x",@"c++",@"-std=c++20",@"-DRK_MULTIPLIER=12",source,@"-o",objects[1]]],NO);
+        });
+        if(!rc)rc=stage(@"Verify three reused objects and one changed object",report,reportURL,^int{
+           NSMutableDictionary *after=[NSMutableDictionary dictionary];
+           for(NSUInteger i=0;i<objects.count;i++){
+             NSString *o=objects[i],*hash=digest(o);if(!hash)return 5;
+             after[o.lastPathComponent]=hash;
+             BOOL equal=[hash isEqualToString:before[o.lastPathComponent]];if(equal==(i==1))return 6;
+           }
+           report[@"incremental_object_hashes"]=after;report[@"reused_objects"]=@3;return 0;
+        });
+        if(!rc)rc=stage(@"Repeat linker with incremental objects",report,reportURL,^int{
+           return invoke([[[linkPrefix arrayByAddingObject:binary] arrayByAddingObjectsFromArray:objects] arrayByAddingObjectsFromArray:linkSuffix],YES);
+        });
+        if(!rc)rc=stage(@"Validate final Mach-O (iOS device, ARM64, signature command)",report,reportURL,^int{
+           rk_macho_info info;if(rk_macho_check(binary.fileSystemRepresentation,&info))return 4;
+           report[@"macho"]=@{@"platform":@(info.platform),@"minos_encoded":@(info.minos),@"sdk_encoded":@(info.sdk),@"signature_command_present":@(info.has_signature)};
+           return 0;
+        });
+        NSURL *candidate=[root URLByAppendingPathComponent:@"LocalTest.ipa"];
+        if(!rc)rc=stage(@"Package final IPA",report,reportURL,^int{
+          NSURL *plist=[root URLByAppendingPathComponent:@"Info.plist"];
+          NSDictionary *info=@{@"CFBundleIdentifier":@"dev.recompkit.localtest",@"CFBundleName":@"LocalTest",@"CFBundleDisplayName":@"RecompKit Local Test",@"CFBundleExecutable":@"LocalTest",@"CFBundlePackageType":@"APPL",@"CFBundleVersion":@"2",@"CFBundleShortVersionString":@"1.1",@"MinimumOSVersion":@"16.0",@"UIDeviceFamily":@[@1,@2],@"CFBundleSupportedPlatforms":@[@"iPhoneOS"],@"UILaunchScreen":@{},@"UISupportedInterfaceOrientations":@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationLandscapeLeft",@"UIInterfaceOrientationLandscapeRight"],@"UISupportedInterfaceOrientations~ipad":@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationPortraitUpsideDown",@"UIInterfaceOrientationLandscapeLeft",@"UIInterfaceOrientationLandscapeRight"]};
+          NSData *p=[NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+          if(!p||![p writeToURL:plist options:NSDataWritingAtomic error:nil])return 7;
+          rk_zip_entry entries[]={{"Payload/LocalTest.app/LocalTest",binary.fileSystemRepresentation},{"Payload/LocalTest.app/Info.plist",plist.fileSystemRepresentation}};
+          if(rk_zip_store(candidate.fileSystemRepresentation,entries,2))return 8;
+          NSString *hash=digest(candidate.path);if(!hash)return 5;report[@"ipa_sha256"]=hash;return 0;
+        });
+        if(rc){result=[NSString stringWithFormat:@"Suite stopped (exit %d). Export diagnostics. Restart before retrying if linker failed.",rc];}
+        else {ipa=candidate;result=@"Suite passed. Export, re-sign and install final IPA. Expected screen: Compiled locally: 84.";}
+      }
+    } @catch(NSException *ex){result=ex.reason?:@"Unexpected error";}
+    report[@"seconds"]=@(pi.systemUptime-started);report[@"thermal_end"]=@(pi.thermalState);
+    report[@"status"]=ipa?@"passed_build_suite":@"failed";report[@"summary"]=result?:@"Build failed";
+    if(!saveReport(report,reportURL)){ipa=nil;result=@"Unable to persist final report.";}
+    fflush(stderr);if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}if(fd>=0)close(fd);
+    if(scoped)[sdk stopAccessingSecurityScopedResource];
+    NSString *diagnostics=[NSString stringWithContentsOfURL:logURL encoding:NSUTF8StringEncoding error:nil]?:@"";
+    if(diagnostics.length>12000)diagnostics=[diagnostics substringFromIndex:diagnostics.length-12000];
+    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.selectButton.enabled=YES;self.buildButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
+ }
+}
+- (void)exportDiagnostics {
+    NSMutableArray *files=[NSMutableArray array];if(self.lastReport)[files addObject:self.lastReport];if(self.lastLog)[files addObject:self.lastLog];
+    if(!files.count)return;
+    UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];a.popoverPresentationController.sourceView=self.diagnosticsButton;[self presentViewController:a animated:YES completion:nil];
+}
+- (void)exportIPA {
+    if(!self.ipa)return;UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:@[self.ipa] applicationActivities:nil];a.popoverPresentationController.sourceView=self.exportButton;[self presentViewController:a animated:YES completion:nil];
+}
+@end
+@interface RKDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic,strong) UIWindow *window;
+@end
+@implementation RKDelegate
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options{
+    self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController=[[UINavigationController alloc] initWithRootViewController:[RKController new]];
+    [self.window makeKeyAndVisible];return YES;
+}
+@end
+int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(RKDelegate.class));}}

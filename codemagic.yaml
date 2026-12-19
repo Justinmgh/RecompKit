@@ -1,0 +1,42 @@
+# Manual-only. Do not trigger expensive LLVM builds for every commit.
+workflows:
+  recompkit-bootstrap:
+    name: RecompKit native compiler bootstrap (unsigned/ad-hoc)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "26.4"
+      vars:
+        J: "3"
+    cache:
+      cache_paths:
+        - ~/Library/Caches/ccache
+    scripts:
+      - name: Preflight and host regression tests
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          for tool in cmake ninja ccache; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          export CCACHE_DIR="$HOME/Library/Caches/ccache"
+          export CCACHE_BASEDIR="$CM_BUILD_DIR"
+          ccache --max-size=4G
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          bash -n scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh
+      - name: Build native ARM64 LLVM and RecompKit
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          export CCACHE_DIR="$HOME/Library/Caches/ccache"
+          export CCACHE_BASEDIR="$CM_BUILD_DIR"
+          mkdir -p dist
+          bash scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+          ccache --show-stats
+    artifacts:
+      - dist/RecompKit-0.2.1-bootstrap.ipa
+      - dist/bootstrap.log

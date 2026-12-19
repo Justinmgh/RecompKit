@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SDK="$(realpath "${1:?SDK path required}")"
+UP="$(realpath "${2:?built ios-compiler path required}")"
+OUT="$ROOT/dist"
+CC="${RK_CC:-clang}"
+LINKER="${RK_LINKER:-ld64.lld}"
+BUILD="$(mktemp -d)"
+trap 'rm -rf "$BUILD"' EXIT
+APP="$BUILD/Payload/RecompKit.app"
+mkdir -p "$APP/toolchain/lib/clang/22" "$APP/toolchain/bin" "$APP/fixtures" "$OUT"
+VERSION="$(python3 - "$SDK/SDKSettings.json" <<'PY'
+import json,re,sys
+v=json.load(open(sys.argv[1]))['Version']
+assert isinstance(v,str) and re.fullmatch(r'\d+(\.\d+){1,2}',v)
+assert int(v.split('.')[0])>=16
+print(v)
+PY
+)"
+cp -a "$UP/llvm-ios-build/lib/clang/22/include" "$APP/toolchain/lib/clang/22/"
+cp "$ROOT/fixtures/"* "$APP/fixtures/"
+cp "$ROOT/LICENSE" "$APP/LICENSE-RecompKit.txt"
+cp "$UP/LICENSE" "$APP/LICENSE-ios-compiler.txt"
+cp "$ROOT/docs/THIRD_PARTY.md" "$APP/THIRD_PARTY.txt"
+if [ -f "$UP/llvm-src/llvm/LICENSE.TXT" ]; then cp "$UP/llvm-src/llvm/LICENSE.TXT" "$APP/LICENSE-LLVM.txt"; else echo "LLVM license not found" >&2; exit 1; fi
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -O1 -I"$UP" -I"$ROOT/src" -c "$ROOT/src/main.m" -o "$BUILD/main.o"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_zip.c" -o "$BUILD/rk_zip.o"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_macho.c" -o "$BUILD/rk_macho.o"
+shopt -s nullglob
+LIBS=("$UP/llvm-ios-build/lib/"*.a)
+(("${#LIBS[@]}">0))
+test -f "$UP/out/libioscc.a"
+"$LINKER" -arch arm64 -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -adhoc_codesign -dead_strip -o "$APP/RecompKit" "$BUILD/main.o" "$BUILD/rk_zip.o" "$BUILD/rk_macho.o" "$UP/out/libioscc.a" "${LIBS[@]}" -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework CoreFoundation -framework Security -lSystem -lobjc -lc++
+python3 - "$APP/Info.plist" <<'PY'
+import plistlib,sys
+orient=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']
+d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='3',CFBundleShortVersionString='0.2.1',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
+d['UISupportedInterfaceOrientations~ipad']=orient+['UIInterfaceOrientationPortraitUpsideDown']
+with open(sys.argv[1],'wb') as f: plistlib.dump(d,f)
+PY
+python3 - "$BUILD" "$OUT/RecompKit-0.2.1-bootstrap.ipa" <<'PY'
+import pathlib,sys,zipfile
+root=pathlib.Path(sys.argv[1])
+out=pathlib.Path(sys.argv[2]); temp=out.with_suffix('.tmp')
+with zipfile.ZipFile(temp,'w',zipfile.ZIP_DEFLATED) as z:
+    for p in sorted((root/'Payload').rglob('*')):
+        if p.is_file(): z.write(p,p.relative_to(root))
+with zipfile.ZipFile(temp) as z:
+    assert z.testzip() is None
+    assert 'Payload/RecompKit.app/RecompKit' in z.namelist()
+temp.replace(out)
+PY
+echo "Created $OUT/RecompKit-0.2.1-bootstrap.ipa; re-sign before installing."

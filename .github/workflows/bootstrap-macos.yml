@@ -1,0 +1,41 @@
+name: RecompKit bootstrap (manual)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      J: '3'
+      CCACHE_DIR: '${{ runner.temp }}/ccache'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select available Xcode and verify SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          for tool in cmake ninja ccache; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          ccache --max-size=4G
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: rk-bootstrap-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/adapt_upstream.py', 'scripts/bootstrap-macos.sh') }}
+      - name: Host regression tests
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Compile bootstrap
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          ./scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RecompKit-bootstrap
+          path: |
+            dist/RecompKit-0.2.1-bootstrap.ipa
+            dist/bootstrap.log
+          if-no-files-found: warn
