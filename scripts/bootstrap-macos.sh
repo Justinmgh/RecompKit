@@ -27,6 +27,11 @@ fi
 export PATH="$(dirname "$(xcrun --find clang)"):$PATH"
 echo "Build identity $IDENTITY, iPhoneOS SDK $SDK_VERSION, host $(uname -m), jobs $J"
 df -h "$WORK"
+# Diagnose application and SDK errors before the expensive LLVM build.
+echo "Preflight: application source and SDK compatibility"
+"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -fsyntax-only -I"$UP" -I"$ROOT/src" "$ROOT/src/main.m"
+"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_macho.c"
+bash -n "$UP/build-recompkit.sh"
 (cd "$UP" && bash build-recompkit.sh && make SDK="$SDK")
 R="$UP/llvm-ios-build/lib/clang/22/include"
 if ! test -f "$R/arm_neon.h"; then
