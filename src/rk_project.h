@@ -15,6 +15,8 @@ BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object);
 // Same operation with an explicit object-data budget, for small capacity tests.
 BOOL RKStoreObjectWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
 NSURL *RKObjectCacheURL(void);
+// Serial startup recovery: create a real cache directory and clean orphaned staging directories.
+BOOL RKPrepareObjectCache(NSURL *cache, NSUInteger *removed);
 NSDictionary *RKObjectCacheStats(NSURL *cache);
 BOOL RKClearObjectCache(NSURL *cache);
 BOOL RKStoreObjectEvictingWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
