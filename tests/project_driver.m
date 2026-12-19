@@ -71,6 +71,22 @@ int main(void){
             check(RKStoreObject(cache,k,obj),"repair corrupted cache");
             check(RKRestoreObject(cache,k,dest),"restore repaired object");
             check(!RKStoreObject(cache,@"../unsafe",obj),"reject unsafe cache key");
+            // A tiny test budget exercises the production 512 MiB policy without allocating large files.
+            NSURL *limited=[temp URLByAppendingPathComponent:@"limited-cache" isDirectory:YES];
+            NSURL *other=[temp URLByAppendingPathComponent:@"other.o"];
+            writeText(other,@"1234");
+            NSString *k2=RKCacheKey(@[@"second"]),*k3=RKCacheKey(@[@"third"]);
+            check(RKStoreObjectWithBudget(limited,k,obj,16),"store first 12 bytes");
+            check(RKStoreObjectWithBudget(limited,k2,other,16),"fill remaining 4 bytes");
+            NSURL *limitedEntry=[limited URLByAppendingPathComponent:k];
+            writeText([limitedEntry URLByAppendingPathComponent:@"object.o"],@"badbadbadbad");
+            NSURL *repaired=[temp URLByAppendingPathComponent:@"repaired.o"];
+            check(!RKRestoreObject(limited,k,repaired),"corrupted full cache misses");
+            check(RKStoreObjectWithBudget(limited,k,obj,16),"same-size repair at capacity");
+            check(RKRestoreObject(limited,k,repaired),"repair at capacity restores object");
+            check(!RKStoreObjectWithBudget(limited,k3,other,16),"new entry cannot exceed capacity");
+            check(!RKStoreObjectWithBudget(limited,k2,obj,16),"larger replacement cannot exceed capacity");
+            check(RKRestoreObject(limited,k2,[temp URLByAppendingPathComponent:@"other-restored.o"]),"rejected replacement preserves old entry");
             puts("Project manifest and persistent object cache regression checks passed");
         } @finally {[fm removeItemAtURL:temp error:NULL];}
     }
