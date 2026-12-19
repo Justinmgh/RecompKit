@@ -1,0 +1,46 @@
+# RecompKit — v0.2.1 multi-stage source prototype
+Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. This is a source milestone; no device build has yet been verified.
+
+## What's in this build
+A single offline device suite exercises:
+- SDK/access preflight and Clang resource headers.
+- Expected syntax-error diagnostics and a following successful compile.
+- Four cold source compilations: C, C++20 (libc++), Objective-C, Objective-C++.
+- Cold Mach-O link for iOS arm64, followed by device-platform/load-command validation.
+- SHA-256 hashes of the objects.
+- Incremental demonstration: update a C++ macro, rebuild only math.cpp, confirm the other three object hashes were unchanged. This is **in-session object reuse**, NOT a persistent dependency-aware cache.
+- A second LLD link; checks iOS (not simulator), ARM64, executable type and bounded signature load command. It does not cryptographically verify signing.
+- IPA packaging, SHA-256 digest and export.
+- Per-step duration and progress in report.json written atomically, detailed build.log, device RAM/processor and thermal state, export diagnostics even on failure. Incomplete runs can leave a report with running status, but automatic resumption is not implemented.
+- Normal installation requires a separate valid signing step (e.g. Feather). No JIT execution is included.
+
+## Preferred first bootstrap: macOS or Codemagic
+The macOS script adapts the pinned Linux LLVM recipe to Apple's host toolchain and uses the installed Xcode iPhoneOS SDK. It does not redistribute the SDK. It retains a separate build tree per Xcode/SDK/host/adapter combination and supports ccache. On Codemagic choose the manual `recompkit-bootstrap` workflow (Xcode 26.4 / M2), with no credentials or signing setup for the unsigned/ad-hoc output. The first LLVM build is substantial and can exceed the runner's 120-minute job cap; a persistent local Mac can resume the same tree. No auto-trigger is configured.
+
+    J=3 ./scripts/bootstrap-macos.sh
+
+A manual GitHub workflow is also available on macos-15, whose installed Xcode is detected at run time. Both CI paths currently await their first real macOS run. Provide your own authorized SDK folder separately for the app on iPad. Neither workflow exports Apple SDK files. On real release distribution, publish corresponding source and notices in accordance with upstream licenses.
+
+## Alternative bootstrap: Linux / WSL
+Install clang, clang++, lld (including ld64.lld), cmake, ninja, GNU make, Python 3, git, curl, tar/xz and sufficient disk/RAM; select suitable versions for LLVM 22. Supply an authorized iPhoneOS SDK from your Xcode environment (not a simulator SDK), preserving symlinks if permitted. SDK acquisition is separate. The script does not download Apple SDKs.
+
+    J=2 ./scripts/bootstrap-linux.sh /path/to/iPhoneOS.sdk
+
+Use a persistent filesystem; avoid paths with spaces for upstream Makefile compatibility. The wrapper build may need adaptation to SDK or toolchain; no real LLVM build has yet run. To package already-built upstream use:
+
+    ./scripts/package-linux.sh /path/to/iPhoneOS.sdk /path/to/ios-compiler
+
+Output: dist/RecompKit-0.2.1-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Import your authorized SDK folder via Files on iPad (test provider access and symlinks). No game data or certificates are included.
+
+## One-pass device acceptance checklist
+1. Install bootstrap IPA, launch with JIT off; import the local iPhoneOS SDK.
+2. Enable airplane mode, keep app foreground, tap Run complete offline build suite.
+3. On success export LocalTest.ipa and diagnostics. Sign/install using Feather. Launch and verify **Compiled locally: 84** (cold build was 42; the incremental build changed one source).
+4. On failure export diagnostics, even if IPA creation failed. If the process crashes, retrieve the newest Documents/Builds folder report.json/build.log via Files. Do not retry immediately if a linker failure occurred; restart the app.
+5. The generated app must actually run before calling this milestone passed. Only then add persistent dependency-aware caching, BO3 manifests, prebuilt library packs, and general CMake compatibility.
+
+## Host regression checks
+    python3 -m unittest discover -s tests -p 'test_*.py' -v
+    bash -n scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh
+
+See docs/ROADMAP.md, docs/VALIDATION.md, docs/THIRD_PARTY.md and Copilot review instructions. GPL-3.0 source with upstream attribution; distribute corresponding source when distributing compiled builds.
