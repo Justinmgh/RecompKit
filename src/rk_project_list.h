@@ -25,8 +25,11 @@
         NSURL *project=RKProjectChild(self.projects,folder,YES);
         if(!project)continue;
         NSString *problem=nil;NSDictionary *manifest=RKLoadProjectManifest(project,&problem);
+        NSUInteger sourceCount=[manifest[@"sources"] count];
+        for(NSDictionary *target in manifest[@"library_targets"])sourceCount+=[target[@"sources"] count];
+        NSString *kind=[manifest[@"product_type"] isEqual:@"static_library"]?@"Archive":@"App";
         [rows addObject:@{@"folder":folder,@"name":manifest[@"name"]?:folder,
-            @"detail":manifest?[NSString stringWithFormat:@"%@ • %lu sources • %lu libraries",folder,(unsigned long)[manifest[@"sources"] count],(unsigned long)[manifest[@"static_libraries"] count]]:(problem?:@"Invalid manifest"),
+            @"detail":manifest?[NSString stringWithFormat:@"%@ • %@ • %lu sources • %lu libraries",folder,kind,(unsigned long)sourceCount,(unsigned long)([manifest[@"static_libraries"] count]+[manifest[@"library_targets"] count])]:(problem?:@"Invalid manifest"),
             @"ready":@(manifest!=nil)}];
     }
     [rows sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"folder" ascending:YES selector:@selector(localizedStandardCompare:)]]];
