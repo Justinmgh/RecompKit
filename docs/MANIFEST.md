@@ -1,4 +1,4 @@
-# Project manifests (v0.3.0 source milestone)
+# Project manifests (v0.3.0 Example validated)
 
 After installing build 5 and loading your authorized SDK, open Files > On My iPad > RecompKit > Projects. RecompKit creates Example on first launch without overwriting existing files. Copy your own project directory into Projects, with recompkit.json and all needed sources/headers. Tap Build project… and enter the directory name (Example by default). No document picker, Git credentials, shell scripts or JIT are required for compilation.
 
@@ -39,4 +39,4 @@ The cache lives in private Application Support, not the SDK or project folders. 
 3. Restart RecompKit and reload SDK; build Example again. Expect 4 hits / 0 misses. All translations still preprocess; linking and packaging rerun. Inputs (including any time-dependent macros) must remain unchanged.
 4. In Files edit Projects/Example/factor.h: replace 7 with 8. Build again. Expected 3 hits / 1 miss and signed app displays 96. Restore 7 if desired.
 5. Interrupt a cold build after at least one reported cache write, then reopen and rebuild the same unchanged project. Completed entries should be reused; do not assume mid-invocation resume.
-6. Export reports/logs for each run. Cache behavior, preprocessed Objective-C/C++ modes and device success are unverified until this test passes.
+6. Export reports/logs for each run. On 2026-12-19 the cold build, unchanged rebuild and header-edit tests succeeded for Example; the tester confirmed the final 96. Forced-interruption recovery remains pending. See VALIDATION.md for timings and scope.
