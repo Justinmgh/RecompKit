@@ -25,8 +25,8 @@ Object entries are private, touch-on-verified-hit least-recently-used. At 512 Mi
 ## CMake preparation
 On a capable host, configure CMake to emit compile_commands.json (CMAKE_EXPORT_COMPILE_COMMANDS=ON). For the restricted manifest v1 flag subset, convert without executing any compile command:
 ```bash
-python3 scripts/manifest-from-compdb.py /path/to/project /path/to/build/compile_commands.json \\
-  --name MyApp --bundle-id dev.example.myapp --framework UIKit --framework Foundation \\
+python3 scripts/manifest-from-compdb.py /path/to/project /path/to/build/compile_commands.json \
+  --name MyApp --bundle-id dev.example.myapp --framework UIKit --framework Foundation \
   --static-library libs/libmine.a > /path/to/project/recompkit.json
 ```
 
