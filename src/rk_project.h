@@ -1,0 +1,15 @@
+#pragma once
+#import <Foundation/Foundation.h>
+
+// Manifest v1 is declarative. No raw arguments, commands, plugins or scripts.
+NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic);
+NSURL *RKProjectChild(NSURL *root, NSString *relative, BOOL directory);
+NSString *RKSourceLanguage(NSString *source);
+NSString *RKPreprocessedLanguage(NSString *language);
+NSString *RKFileSHA256(NSURL *url);
+NSString *RKCacheKey(NSArray<NSString *> *parts);
+// Cache entries are committed by a same-volume directory rename, only after
+// the object and its SHA-256 are both complete. Missing/corrupt entries miss.
+BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination);
+BOOL RKStoreObject(NSURL *cache, NSString *key, NSURL *object);
+BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
