@@ -99,6 +99,39 @@ int main(void){
             check(RKStoreObject(cache,k,obj),"repair corrupted cache");
             check(RKRestoreObject(cache,k,dest),"restore repaired object");
             check(!RKStoreObject(cache,@"../unsafe",obj),"reject unsafe cache key");
+            // Simulate process death before the staging directory was renamed.
+            NSURL *pending=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+            check([fm createDirectoryAtURL:pending withIntermediateDirectories:NO attributes:nil error:NULL],"create interrupted staging");
+            writeText([pending URLByAppendingPathComponent:@"object.o"],@"incomplete");
+            NSURL *unrelated=[cache URLByAppendingPathComponent:@".pending-not-a-uuid"];
+            writeText(unrelated,@"preserve");
+            NSURL *pendingFile=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+            writeText(pendingFile,@"not a staging directory");
+            NSURL *pendingLink=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+            check([fm createSymbolicLinkAtURL:pendingLink withDestinationURL:root error:NULL],"create staging symlink");
+            NSUInteger removed=0;
+            check(RKPrepareObjectCache(cache,&removed)&&removed==1,"startup removes interrupted staging without a miss");
+            check(![fm fileExistsAtPath:pending.path]&&[fm fileExistsAtPath:unrelated.path]&&[fm fileExistsAtPath:pendingFile.path]&&
+                  [fm fileExistsAtPath:pendingLink.path]&&[fm fileExistsAtPath:source.path],"recovery is scoped");
+            check(RKPrepareObjectCache(cache,&removed)&&removed==0,"recovery idempotent");
+            NSURL *retained=[temp URLByAppendingPathComponent:@"retained-after-recovery.o"];
+            check(RKRestoreObject(cache,k,retained),"recover completed cache entry");
+            check(!RKRestoreObject(cache,k,retained),"restore refuses existing destination");
+            check([RKFileSHA256(retained) isEqual:RKFileSHA256(obj)],"failed restore preserves destination");
+            for(NSURL *child in [fm contentsOfDirectoryAtURL:temp includingPropertiesForKeys:nil options:0 error:NULL])
+                check(![child.lastPathComponent hasPrefix:@".restore-"],"failed restore leaves no staging file");
+            check(![RKObjectCacheStats(nil)[@"available"] boolValue],"disabled cache not reported available");
+            NSURL *cacheLink=[temp URLByAppendingPathComponent:@"cache-link"];
+            check([fm createSymbolicLinkAtURL:cacheLink withDestinationURL:cache error:NULL],"create linked cache root");
+            check(!RKPrepareObjectCache(cacheLink,NULL)&&!RKClearObjectCache(cacheLink)&&
+                  !RKStoreObject(cacheLink,k,obj)&&!RKRestoreObject(cacheLink,k,[temp URLByAppendingPathComponent:@"linked.o"])&&
+                  ![RKObjectCacheStats(cacheLink)[@"available"] boolValue],"reject linked cache root");
+            check(RKRestoreObject(cache,k,[temp URLByAppendingPathComponent:@"after-link-attempt.o"]),"linked cache rejection preserves original");
+            NSURL *fileCache=[temp URLByAppendingPathComponent:@"file-cache"];
+            writeText(fileCache,@"preserve");
+            check(!RKPrepareObjectCache(fileCache,NULL)&&!RKClearObjectCache(fileCache),"reject regular file cache root");
+            check([fm fileExistsAtPath:fileCache.path],"file cache preserved");
+
             // A tiny test budget exercises the production 512 MiB policy without allocating large files.
             NSURL *limited=[temp URLByAppendingPathComponent:@"limited-cache" isDirectory:YES];
             NSURL *other=[temp URLByAppendingPathComponent:@"other.o"];
