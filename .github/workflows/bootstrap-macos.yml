@@ -9,9 +9,10 @@ jobs:
     timeout-minutes: 180
     env:
       J: '3'
-      CCACHE_DIR: '${{ runner.temp }}/ccache'
     steps:
       - uses: actions/checkout@v4
+      - name: Configure compiler cache
+        run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
       - name: Select available Xcode and verify SDK
         run: |
           xcodebuild -version
