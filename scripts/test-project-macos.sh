@@ -20,3 +20,28 @@ echo "Preprocessed device-language modes passed Apple Clang smoke test"
 xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tests/archive_driver.c" "$ROOT/src/rk_archive.c" -o "$OUT/archive-test"
 "$OUT/archive-test" "$OUT/libfactor.a"
 echo "Indexed ARM64 iOS static archive passed preflight"
+# Exercise the exact device writer on real ARM64 iOS objects before compiling LLVM.
+xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tests/archive_write_driver.c" "$ROOT/src/rk_archive_write.c" "$ROOT/src/rk_archive.c" -o "$OUT/archive-write"
+cat > "$OUT/left.c" <<'C'
+extern int rk_right(void);
+int rk_left(void) { return rk_right() + 2; }
+C
+cat > "$OUT/right.c" <<'C'
+int rk_right(void) { return 7; }
+C
+cat > "$OUT/app.c" <<'C'
+extern int rk_left(void);
+int main(void) { return rk_left() == 9 ? 0 : 1; }
+C
+for obj in left right app; do
+  "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O1 -c "$OUT/$obj.c" -o "$OUT/$obj.o"
+done
+"$OUT/archive-write" "$OUT/librkleft.a" "$OUT/left.o"
+"$OUT/archive-write" "$OUT/librkright.a" "$OUT/right.o"
+"$OUT/archive-write" "$OUT/libboth.a" "$OUT/left.o" "$OUT/right.o"
+"$OUT/archive-write" "$OUT/libboth-repeat.a" "$OUT/left.o" "$OUT/right.o"
+cmp "$OUT/libboth.a" "$OUT/libboth-repeat.a"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" "$OUT/app.o" "$OUT/librkleft.a" "$OUT/librkright.a" -o "$OUT/link-two-archives"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" "$OUT/app.o" "$OUT/libboth.a" -o "$OUT/link-multi-member"
+test -s "$OUT/link-two-archives" && test -s "$OUT/link-multi-member"
+echo "Generated deterministic device archives passed real Apple linker smoke tests"
