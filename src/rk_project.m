@@ -55,7 +55,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || ![d[@"schema"] isEqual:@1])
@@ -68,6 +68,10 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id version=d[@"version"]?:@"1.0", build=d[@"build"]?:@"1";
     if (!Match(version,@"\\A[0-9]+(?:\\.[0-9]+){1,2}\\z",20) || !Match(build,@"\\A[1-9][0-9]{0,8}\\z",9))
         return Reject(diagnostic,@"Invalid version or build.");
+    id product=d[@"product_type"]?:@"app";
+    if(![@[@"app",@"static_library"] containsObject:product])
+        return Reject(diagnostic,@"product_type must be app or static_library.");
+    BOOL archive=[product isEqual:@"static_library"];
     NSArray *sources=d[@"sources"];
     if (![sources isKindOfClass:NSArray.class] || !sources.count || sources.count>512)
         return Reject(diagnostic,@"sources must list 1–512 project source paths.");
@@ -76,6 +80,25 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         if (!Relative(source) || !RKSourceLanguage(source) || !RKProjectChild(root,source,NO) || [seen containsObject:source])
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid, missing, linked or duplicate source: %@",source]);
         [seen addObject:source];
+    }
+    NSArray *targets=d[@"library_targets"]?:@[];
+    if(![targets isKindOfClass:NSArray.class]||targets.count>32||(archive&&targets.count))
+        return Reject(diagnostic,@"library_targets requires an app and at most 32 entries.");
+    NSMutableSet *targetNames=[NSMutableSet set];
+    for(id item in targets){
+        if(![item isKindOfClass:NSDictionary.class]||[item count]!=2)
+            return Reject(diagnostic,@"Each library target must have only name and sources.");
+        id targetName=item[@"name"],targetSources=item[@"sources"];
+        if(!Match(targetName,@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64)||
+           [targetNames containsObject:[targetName lowercaseString]]||
+           ![targetSources isKindOfClass:NSArray.class]||![targetSources count]||[targetSources count]>512-seen.count)
+            return Reject(diagnostic,@"Invalid library target name, duplicate name or total source limit (512).");
+        [targetNames addObject:[targetName lowercaseString]];
+        for(id source in targetSources){
+            if(!Relative(source)||!RKSourceLanguage(source)||!RKProjectChild(root,source,NO)||[seen containsObject:source])
+                return Reject(diagnostic,@"Invalid, linked or duplicate library target source.");
+            [seen addObject:source];
+        }
     }
     NSArray *includes=d[@"include_dirs"]?:@[];
     if (![includes isKindOfClass:NSArray.class] || includes.count>128)
@@ -94,20 +117,20 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id optimization=d[@"optimization"]?:@"1";
     if (![@[@"0",@"1",@"2",@"3",@"s",@"z"] containsObject:optimization])
         return Reject(diagnostic,@"optimization must be 0, 1, 2, 3, s or z as a string.");
-    NSArray *frameworks=d[@"frameworks"]?:@[@"UIKit",@"Foundation"];
-    if (![frameworks isKindOfClass:NSArray.class] || frameworks.count>32)
+    NSArray *frameworks=d[@"frameworks"]?:(archive?@[]:@[@"UIKit",@"Foundation"]);
+    if (![frameworks isKindOfClass:NSArray.class] || frameworks.count>32||(archive&&frameworks.count))
         return Reject(diagnostic,@"frameworks must be an array of up to 32 SDK framework names.");
     for (id name in frameworks) if (!Match(name,@"\\A[A-Za-z][A-Za-z0-9_]*\\z",64))
         return Reject(diagnostic,@"Invalid SDK framework name.");
     NSArray *libraries=d[@"static_libraries"]?:@[];
-    if(![libraries isKindOfClass:NSArray.class]||libraries.count>128)
+    if(![libraries isKindOfClass:NSArray.class]||libraries.count>128||(archive&&libraries.count))
         return Reject(diagnostic,@"static_libraries must list up to 128 relative .a paths.");
     for(id library in libraries){
-        if(!Relative(library)||![[library pathExtension].lowercaseString isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
+        if(!Relative(library)||![[[library pathExtension] lowercaseString] isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing static library: %@",library]);
     }
     return @{@"schema":@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];

@@ -39,7 +39,7 @@ echo "Preflight: application source and SDK compatibility"
   bash "$ROOT/scripts/test-project-macos.sh" "$SDK" "$HOST_TEST"
 )
 "$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -fsyntax-only -I"$UP" -I"$ROOT/src" "$ROOT/src/main.m" "$ROOT/src/rk_project.m"
-"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_macho.c" "$ROOT/src/rk_archive.c"
+"$(xcrun --find clang)" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_macho.c" "$ROOT/src/rk_archive.c" "$ROOT/src/rk_archive_write.c"
 bash -n "$UP/build-recompkit.sh"
 (cd "$UP" && bash build-recompkit.sh && make SDK="$SDK")
 R="$UP/llvm-ios-build/lib/clang/22/include"
@@ -51,7 +51,7 @@ export RK_CC="$(xcrun --find clang)" RK_LINKER="$(xcrun --find ld)"
 "$ROOT/scripts/package-linux.sh" "$SDK" "$UP"
 # Verify generated architecture and archive on macOS. This is not a device launch.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-unzip -q "$ROOT/dist/RecompKit-0.4.0-build6-bootstrap.ipa" -d "$TMP"
+unzip -q "$ROOT/dist/RecompKit-0.5.0-build7-bootstrap.ipa" -d "$TMP"
 file "$TMP/Payload/RecompKit.app/RecompKit"
 xcrun vtool -show-build "$TMP/Payload/RecompKit.app/RecompKit"
 codesign --verify --strict "$TMP/Payload/RecompKit.app/RecompKit" || echo "Host ad-hoc check failed: re-sign with the normal installer and inspect the log."

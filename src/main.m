@@ -4,6 +4,7 @@
 #include "rk_zip.h"
 #include "rk_macho.h"
 #include "rk_archive.h"
+#include "rk_archive_write.h"
 #import "rk_metrics.h"
 #import "rk_project_list.h"
 #import "rk_sdk.h"
@@ -37,6 +38,32 @@ static NSString *digest(NSString *path) {
 static BOOL saveReport(NSMutableDictionary *report,NSURL *url){
     NSData *d=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
     return d&&[d writeToURL:url options:NSDataWritingAtomic error:nil];
+}
+// Tiny disposable cache exercises the same eviction and clear APIs on-device.
+static int RKCachePolicyTest(NSURL *root,NSMutableDictionary *report){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *scratch=[root URLByAppendingPathComponent:@"cache-policy-test" isDirectory:YES];
+    NSURL *cache=[scratch URLByAppendingPathComponent:@"objects" isDirectory:YES];
+    if(![fm createDirectoryAtURL:scratch withIntermediateDirectories:NO attributes:nil error:NULL])return 10;
+    @try {
+        NSURL *object=[scratch URLByAppendingPathComponent:@"fixture.o"];
+        if(![@"1234" writeToURL:object atomically:YES encoding:NSUTF8StringEncoding error:NULL])return 10;
+        NSString *a=RKCacheKey(@[@"first"]),*b=RKCacheKey(@[@"second"]),*c=RKCacheKey(@[@"third"]);
+        if(!a||!b||!c||!RKStoreObjectEvictingWithBudget(cache,a,object,8)||!RKStoreObjectEvictingWithBudget(cache,b,object,8))return 10;
+        if(![fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:10]} ofItemAtPath:[cache URLByAppendingPathComponent:a].path error:NULL]||
+           ![fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:20]} ofItemAtPath:[cache URLByAppendingPathComponent:b].path error:NULL])return 10;
+        if(!RKRestoreObject(cache,a,[scratch URLByAppendingPathComponent:@"touch.o"])||
+           !RKStoreObjectEvictingWithBudget(cache,c,object,8))return 10;
+        if(RKRestoreObject(cache,b,[scratch URLByAppendingPathComponent:@"evicted.o"])||
+           !RKRestoreObject(cache,a,[scratch URLByAppendingPathComponent:@"retained.o"])||
+           [RKObjectCacheStats(cache)[@"bytes"] unsignedLongLongValue]!=8)return 10;
+        if(!RKClearObjectCache(cache))return 10;
+        NSDictionary *cleared=RKObjectCacheStats(cache);
+        if(![cleared[@"available"] boolValue]||[cleared[@"entries"] unsignedIntegerValue]||
+           ![fm fileExistsAtPath:object.path])return 10;
+        report[@"cache_policy_test"]=@{@"budget_bytes":@8,@"evicted_untouched":@YES,@"kept_recent_hit":@YES,@"clear_passed":@YES,@"production_cache_unchanged":@YES};
+        return 0;
+    } @finally {[fm removeItemAtURL:scratch error:NULL];}
 }
 static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^work)(void)){
     NSMutableArray *steps=report[@"steps"];
@@ -82,7 +109,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.statusLabel=[UILabel new];self.statusLabel.text=@"Load an SDK to build.";self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.numberOfLines=2;
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stageChanged:) name:@"RKBuildStage" object:nil];
     self.buildButton=[self button:@"Run compiler self-test" action:@selector(start)];
-    self.exportButton=[self button:@"3. Export IPA" action:@selector(exportIPA)];
+    self.exportButton=[self button:@"Export build output" action:@selector(exportIPA)];
     self.diagnosticsButton=[self button:@"Export diagnostics" action:@selector(exportDiagnostics)];
     self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
     self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
@@ -105,8 +132,9 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         NSURL *projects=[documents URLByAppendingPathComponent:@"Projects" isDirectory:YES];
         NSURL *fixtures=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"project-example" isDirectory:YES];
         if(!RKInstallExample(projects,fixtures,&exampleError))[self append:exampleError?:@"Cannot prepare Example project."];
-        for(NSString *folder in @[@"LibraryExample",@"LargeExample"]){
-            NSString *resource=[folder isEqualToString:@"LibraryExample"]?@"project-library":@"project-large";
+        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"ResumeExample":@"project-resume"};
+        for(NSString *folder in bundled){
+            NSString *resource=bundled[folder];
             if(!RKInstallBundledProject(projects,[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES],folder,&exampleError))
                 [self append:exampleError?:@"Cannot prepare sample project."];
         }
@@ -244,6 +272,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
              if(![fm isReadableFileAtPath:path]){fprintf(stderr,"Unreadable preflight path: %s\n",path.fileSystemRepresentation);return 2;}
            return 0;
         });
+        if(!rc)rc=stage(@"Isolated cache eviction and clear policy",report,reportURL,^int{return RKCachePolicyTest(root,report);});
         if(!rc)rc=stage(@"Expected syntax-error diagnostic",report,reportURL,^int{
            NSString *bad=[[root URLByAppendingPathComponent:@"bad.c"] path],*badObj=[[root URLByAppendingPathComponent:@"bad.o"] path];
            if(![@"int broken( {" writeToFile:bad atomically:YES encoding:NSUTF8StringEncoding error:nil])return 2;
@@ -305,14 +334,17 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     NSDictionary *processEnd=RKSampleProcess();report[@"process_end"]=processEnd;RKRecordMemorySample(report,processEnd);
     NSNumber *cpu=RKCPUSeconds(processStart,processEnd);if(cpu)report[@"cpu_seconds"]=cpu;
     NSNumber *diskEnd=RKFreeDisk(NSHomeDirectory());if(diskEnd)report[@"disk_free_end_bytes"]=diskEnd;
-    if(ipa){NSNumber *ipaSize=nil;if([ipa getResourceValue:&ipaSize forKey:NSURLFileSizeKey error:NULL])report[@"ipa_bytes"]=ipaSize;}
+    if(ipa){NSNumber *outputSize=nil;if([ipa getResourceValue:&outputSize forKey:NSURLFileSizeKey error:NULL]){
+        report[@"output_bytes"]=outputSize;report[[ipa.pathExtension isEqualToString:@"a"]?@"archive_bytes":@"ipa_bytes"]=outputSize;
+    }}
+    if(ipa)report[@"output_filename"]=ipa.lastPathComponent;
     report[@"status"]=ipa?(self.projectRoot?@"passed_project_build":@"passed_build_suite"):@"failed";report[@"summary"]=result?:@"Build failed";
     if(!saveReport(report,reportURL)){ipa=nil;result=@"Unable to persist final report.";}
     fflush(stderr);if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}if(fd>=0)close(fd);
     if(scoped)[sdk stopAccessingSecurityScopedResource];
     NSString *diagnostics=[NSString stringWithContentsOfURL:logURL encoding:NSUTF8StringEncoding error:nil]?:@"";
     if(diagnostics.length>12000)diagnostics=[diagnostics substringFromIndex:diagnostics.length-12000];
-    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":@"Build failed.";self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
+    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":@"Build failed.";self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;[self.exportButton setTitle:([ipa.pathExtension isEqualToString:@"a"]?@"Export static library (.a)":@"Export IPA") forState:UIControlStateNormal];self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
  }
 }
 - (void)exportDiagnostics {

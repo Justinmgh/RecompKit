@@ -1,5 +1,20 @@
 #pragma once
 // Included after main.m's serial invoke(), stage() and saveReport() helpers.
+static int RKWriteArchive(NSArray<NSString *> *objects,NSURL *output,NSDictionary **info){
+    if(!objects.count||objects.count>512)return 9;
+    const char **paths=calloc(objects.count,sizeof(*paths));
+    if(!paths)return 9;
+    for(NSUInteger i=0;i<objects.count;i++)paths[i]=objects[i].fileSystemRepresentation;
+    int rc=rk_archive_write(output.fileSystemRepresentation,paths,objects.count);
+    free(paths);
+    if(rc){fprintf(stderr,"Cannot create indexed device archive.\n");return 9;}
+    unsigned count=0;NSString *hash=RKFileSHA256(output);NSNumber *bytes=nil;
+    if(!hash||rk_archive_check(output.fileSystemRepresentation,&count)||count!=objects.count||
+       ![output getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL]||!bytes)return 9;
+    if(info)*info=@{@"sha256":hash,@"objects":@(count),@"bytes":bytes};
+    return 0;
+}
+
 
 static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSURL *root,
                           NSMutableDictionary *report, NSURL *reportURL, NSString **result) {
@@ -8,7 +23,15 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
     NSDictionary *manifest=RKLoadProjectManifest(project,&diagnostic);
     if(!manifest){*result=diagnostic?:@"Invalid manifest.";return nil;}
     report[@"manifest"]=manifest;report[@"mode"]=@"project";
-    NSArray *sources=manifest[@"sources"];
+    NSArray *sources=manifest[@"sources"],*targets=manifest[@"library_targets"];
+    BOOL archive=[manifest[@"product_type"] isEqual:@"static_library"];
+    NSMutableArray *compileSources=[sources mutableCopy];
+    for(NSDictionary *target in targets)[compileSources addObjectsFromArray:target[@"sources"]];
+    report[@"product_type"]=manifest[@"product_type"];
+    report[@"translation_units"]=@(compileSources.count);
+    report[@"completed_translation_units"]=@0;
+    report[@"restart_policy"]=@"Re-run project; verified cached objects are reused. Archives and link are regenerated.";
+
     report[@"cache_hits"]=@0;report[@"cache_misses"]=@0;report[@"cache_writes"]=@0;
     // Only the serial builder owns this private temporary namespace.
     for(NSURL *old in [fm contentsOfDirectoryAtURL:fm.temporaryDirectory includingPropertiesForKeys:nil options:0 error:NULL]){
@@ -55,7 +78,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             report[@"static_libraries"]=libraryInfo;
             return 0;
         });
-        NSMutableArray<NSString *> *objects=[NSMutableArray array];
+        NSMutableDictionary<NSString *,NSString *> *objectBySource=[NSMutableDictionary dictionary];
         NSArray *common=@[clang,@"-target",@"arm64-apple-ios16.0",@"-isysroot",sdk.path,@"-resource-dir",resourceDir,
                           [@"-O" stringByAppendingString:manifest[@"optimization"]],@"-fno-modules"];
         NSMutableArray *ppFlags=[NSMutableArray array];
@@ -67,10 +90,11 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         NSDictionary *defines=manifest[@"defines"];
         for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
             [ppFlags addObject:[NSString stringWithFormat:@"-D%@=%@",key,defines[key]]];
-        for(NSUInteger i=0;i<sources.count&&!rc;i++){
-            NSString *source=sources[i];
+        NSString *compileFailure=nil;
+        for(NSUInteger i=0;i<compileSources.count&&!rc;i++){@autoreleasepool {
+            NSString *source=compileSources[i];
             NSURL *input=RKProjectChild(project,source,NO);
-            if(!input){*result=[NSString stringWithFormat:@"Source disappeared: %@",source];return nil;}
+            if(!input){compileFailure=[NSString stringWithFormat:@"Source disappeared: %@",source];break;}
             NSString *lang=RKSourceLanguage(source),*preLanguage=RKPreprocessedLanguage(lang);
             NSURL *pre=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.pp",(unsigned long)i]];
             NSURL *obj=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o",(unsigned long)i]];
@@ -85,12 +109,12 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             });
             if(rc)break;
             NSString *preHash=RKFileSHA256(pre);
-            if(!preHash){*result=@"Cannot hash preprocessed input.";return nil;}
+            if(!preHash){compileFailure=@"Cannot hash preprocessed input.";break;}
             // Compile the actual bytes that were hashed, not a second read of mutable headers.
             // Cache key includes compiler binary, SDK identity, language and all relevant args.
             NSArray *keyFields=[@[@"RecompKit-object-v1",compilerHash,sdkVersion,sdk.path,lang,preLanguage,input.path,preHash] arrayByAddingObjectsFromArray:[base arrayByAddingObjectsFromArray:ppFlags]];
             NSString *key=RKCacheKey(keyFields);
-            if(!key){*result=@"Cannot compute object cache key.";return nil;}
+            if(!key){compileFailure=@"Cannot compute object cache key.";break;}
             rc=stage([@"Object: " stringByAppendingString:source],report,reportURL,^int{
                 if(cache&&RKRestoreObject(cache,key,obj)){
                     report[@"cache_hits"]=@([report[@"cache_hits"] unsignedIntegerValue]+1);
@@ -105,15 +129,59 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                 return 0;
             });
             [fm removeItemAtURL:pre error:NULL];
-            if(!rc)[objects addObject:obj.path];
-        }
+            if(!rc){
+                objectBySource[source]=obj.path;
+                report[@"completed_translation_units"]=@(i+1);
+            }
+        }}
+        if(compileFailure){*result=compileFailure;return nil;}
+        NSMutableArray<NSString *> *objects=[NSMutableArray array];
+        if(!rc)for(NSString *source in sources)[objects addObject:objectBySource[source]];
+        NSMutableArray<NSString *> *builtLibraries=[NSMutableArray array];
+        NSMutableDictionary *builtInfo=[NSMutableDictionary dictionary];
+        report[@"built_libraries"]=builtInfo;
+        for(NSUInteger i=0;i<targets.count&&!rc;i++){@autoreleasepool {
+            NSDictionary *target=targets[i];NSString *targetName=target[@"name"];
+            NSMutableArray *members=[NSMutableArray array];
+            for(NSString *source in target[@"sources"])[members addObject:objectBySource[source]];
+            NSURL *output=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"rk-library-%lu.a",(unsigned long)i]];
+            rc=stage([@"Create static library: " stringByAppendingString:targetName],report,reportURL,^int{
+                NSDictionary *info=nil;
+                int status=RKWriteArchive(members,output,&info);
+                if(!status){builtInfo[targetName]=info;[builtLibraries addObject:output.path];}
+                return status;
+            });
+        }}
+        [builtLibraries addObjectsFromArray:libraries];
+
         NSString *name=manifest[@"name"];
+        if(archive){
+            NSURL *output=[work URLByAppendingPathComponent:@"product.a"];
+            NSURL *candidate=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"lib%@-%@-%@.a",name,manifest[@"version"],root.lastPathComponent]];
+            if(!rc)rc=stage(@"Create indexed ARM64 iOS archive",report,reportURL,^int{
+                NSDictionary *info=nil;int status=RKWriteArchive(objects,output,&info);
+                if(!status)report[@"archive"]=info;
+                return status;
+            });
+            if(!rc)rc=stage(@"Publish static library",report,reportURL,^int{
+                NSURL *partial=[root URLByAppendingPathComponent:@"archive.partial"];
+                if(![fm copyItemAtURL:output toURL:partial error:NULL])return 9;
+                if(![RKFileSHA256(partial) isEqual:report[@"archive"][@"sha256"]]||
+                   ![fm moveItemAtURL:partial toURL:candidate error:NULL]){
+                    [fm removeItemAtURL:partial error:NULL];return 9;
+                }
+                report[@"archive_sha256"]=report[@"archive"][@"sha256"];return 0;
+            });
+            if(rc){*result=[NSString stringWithFormat:@"Archive build stopped (exit %d). Export diagnostics and retry.",rc];return nil;}
+            *result=[NSString stringWithFormat:@"Static library built: %@. Export .a for use in your own projects. Cache hits %@, misses %@.",name,report[@"cache_hits"],report[@"cache_misses"]];
+            return candidate;
+        }
         NSURL *binary=[work URLByAppendingPathComponent:name];
         if(!rc)rc=stage(@"Link project ARM64 executable",report,reportURL,^int{
             NSMutableArray *args=[@[@"ld",@"-arch",@"arm64",@"-platform_version",@"ios",@"16.0",sdkVersion,
                                       @"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o",binary.path] mutableCopy];
             [args addObjectsFromArray:objects];
-            [args addObjectsFromArray:libraries];
+            [args addObjectsFromArray:builtLibraries];
             for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
             [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
             return invoke(args,YES);
