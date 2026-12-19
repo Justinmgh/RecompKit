@@ -1,10 +1,12 @@
 # RecompKit — v0.4.0 project builder prototype
 Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. The first end-to-end device build was verified on an iPad on 2026-12-19 (build 4): all 14 build-suite steps passed, the exported IPA was structurally checked, and the tester confirmed successful installation and launch with the expected result. The sample took 1.54 seconds; this is not a benchmark for a large project.
 
-## Project builder (v0.4.0 — source milestone; device validation pending)
+## Project builder (v0.4.0 — initial device validation)
 Copy your own source folder into RecompKit > Projects, add a declarative recompkit.json, load the SDK and open Projects. The bundled Example, LibraryExample and LargeExample are created without overwriting user files. v0.4.0 accepts ordered indexed ARM64 iOS static archives, shows process CPU/memory/disk samples, and adds a bounded LRU object cache with a clear action. See [Build 6 acceptance and static library guide](docs/BUILD6.md). Compilation is serial; completed objects are cached across launches using preprocessed content and compiler/settings identity. Rerun interrupted builds to reuse completed objects. See [manifest guide and device acceptance](docs/MANIFEST.md). A restricted host-side compile database converter prepares manifests; no arbitrary shell execution, archive creation on device, or general CMake execution yet.
 
 Device test on 2026-12-19: cold build 1.048 s (0 hits, 4 misses, 4 writes); warm build ~0.603 s (4 hits); header edit ~0.641 s (3 hits, 1 miss), and the tester confirmed the resulting app displayed the expected 96. Durations for warm/edit runs are sums of rounded log stages. These are sample results, not large-project benchmarks. Interruption recovery remains to be tested on-device.
+
+Build 6 test session (2026-12-19/20): the tester confirmed expected LibraryExample and LargeExample outputs (108 and 384). LargeExample warm report: 36 sources, 36 cache hits, 76/76 stages passed, **0.734 s** total, 82.59 MiB peak sampled physical footprint and 214.17 MiB peak sampled RSS. Measurements apply only to this small example; archive-specific log, device cache eviction/clear and large-example header-edit tests remain outstanding.
 
 ## Existing validated self-test
 A single offline device suite exercises:
