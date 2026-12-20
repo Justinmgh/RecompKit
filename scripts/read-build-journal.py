@@ -2,20 +2,30 @@
 """Read a RecompKit append-only stage journal without resuming compiler state."""
 import argparse
 import json
+import math
 from pathlib import Path
 
 MAX_RECORD_BYTES=64*1024
-MAX_RECORDS=1_000_000
+MAX_RECORDS=16384 # 2048 source app: fewer than 8300 records
+MAX_TOTAL_BYTES=32*1024*1024
 
 def reject_constant(value):
     raise ValueError(f'non-finite number in journal: {value}')
+
+def finite_float(value):
+    number=float(value)
+    if not math.isfinite(number):raise ValueError("non-finite float in journal")
+    return number
 
 def read_journal(path):
     steps=[]
     counters={}
     incomplete=False
+    total=0
     with Path(path).open('rb') as f:
         for count,line in enumerate(iter(lambda: f.readline(MAX_RECORD_BYTES+1),b'')):
+            total+=len(line)
+            if total>MAX_TOTAL_BYTES:raise ValueError("journal exceeds total byte limit")
             if len(line)>MAX_RECORD_BYTES:
                 raise ValueError('journal record too long')
             if count>=MAX_RECORDS:
@@ -24,7 +34,7 @@ def read_journal(path):
                 incomplete=True
                 break
             try:
-                record=json.loads(line,parse_constant=reject_constant)
+                record=json.loads(line,parse_constant=reject_constant,parse_float=finite_float)
             except RecursionError:
                 raise ValueError('journal record nested too deeply') from None
             if not isinstance(record,dict):
