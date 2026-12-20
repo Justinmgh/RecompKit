@@ -8,6 +8,7 @@ from pathlib import Path
 MAX_RECORD_BYTES=64*1024
 MAX_RECORDS=16384 # 2048 source app: fewer than 8300 records
 MAX_TOTAL_BYTES=32*1024*1024
+MAX_NESTING=32
 
 def reject_constant(value):
     raise ValueError(f'non-finite number in journal: {value}')
@@ -16,6 +17,17 @@ def finite_float(value):
     number=float(value)
     if not math.isfinite(number):raise ValueError("non-finite float in journal")
     return number
+
+def check_nesting(record):
+    pending=[(record,1)]
+    while pending:
+        value,depth=pending.pop()
+        if depth>MAX_NESTING:
+            raise ValueError('journal record nested too deeply')
+        if isinstance(value,dict):
+            pending.extend((child,depth+1) for child in value.values())
+        elif isinstance(value,list):
+            pending.extend((child,depth+1) for child in value)
 
 def read_journal(path):
     steps=[]
@@ -37,6 +49,7 @@ def read_journal(path):
                 record=json.loads(line,parse_constant=reject_constant,parse_float=finite_float)
             except RecursionError:
                 raise ValueError('journal record nested too deeply') from None
+            check_nesting(record)
             if not isinstance(record,dict):
                 raise ValueError('invalid journal record')
             event,index,step=record.get('event'),record.get('step_index'),record.get('step')
@@ -60,6 +73,6 @@ if __name__=='__main__':
     parser.add_argument('journal',type=Path)
     args=parser.parse_args()
     try:
-        print(json.dumps(read_journal(args.journal),indent=2))
+        print(json.dumps(read_journal(args.journal),separators=(',',':'),allow_nan=False))
     except (ValueError,OSError) as exc:
         parser.exit(2,f'Journal rejected: {exc}\n')
