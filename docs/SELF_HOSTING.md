@@ -1,6 +1,6 @@
 # Self-hosting RecompKit on iPadOS (Build 10 preparation)
 
-**Status: prepared, not verified.** Host tooling is tested on Linux; the Foundation loader/build changes, the Apple preflight additions and the actual on-device self-build have **not** been run.
+**Status: prepared, Apple preflight passed, device self-build not verified.** The 154 Linux host tests and [Apple preflight](https://github.com/Justinmgh/RecompKit/actions/runs/50585941693) on code commit `16c0677` passed. The preflight tests Foundation loader cases, application syntax and Apple linker dylib/rpath behavior, not the embedded LLVM or IPA packaging. The actual on-device self-build remains pending.
 
 ## Workflow
 For GitHub Actions, dispatch the bootstrap workflow with `export_selfhost: true`.
