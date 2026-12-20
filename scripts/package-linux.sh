@@ -48,11 +48,11 @@ test -f "$UP/out/libioscc.a"
 python3 - "$APP/Info.plist" <<'PY'
 import plistlib,sys
 orient=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']
-d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='9',CFBundleShortVersionString='0.7.0',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
+d=dict(CFBundleIdentifier='dev.recompkit.builder', CFBundleName='RecompKit', CFBundleDisplayName='RecompKit', CFBundleExecutable='RecompKit', CFBundlePackageType='APPL',CFBundleVersion='10',CFBundleShortVersionString='0.8.0',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],CFBundleSupportedPlatforms=['iPhoneOS'],UILaunchScreen={},UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,UISupportedInterfaceOrientations=orient)
 d['UISupportedInterfaceOrientations~ipad']=orient+['UIInterfaceOrientationPortraitUpsideDown']
 with open(sys.argv[1],'wb') as f: plistlib.dump(d,f)
 PY
-python3 - "$BUILD" "$OUT/RecompKit-0.7.0-build9-bootstrap.ipa" <<'PY'
+python3 - "$BUILD" "$OUT/RecompKit-0.8.0-build10-bootstrap.ipa" <<'PY'
 import pathlib,sys,zipfile
 root=pathlib.Path(sys.argv[1])
 out=pathlib.Path(sys.argv[2]); temp=out.with_suffix('.tmp')
@@ -64,4 +64,4 @@ with zipfile.ZipFile(temp) as z:
     assert 'Payload/RecompKit.app/RecompKit' in z.namelist()
 temp.replace(out)
 PY
-echo "Created $OUT/RecompKit-0.7.0-build9-bootstrap.ipa; re-sign before installing."
+echo "Created $OUT/RecompKit-0.8.0-build10-bootstrap.ipa; re-sign before installing."
