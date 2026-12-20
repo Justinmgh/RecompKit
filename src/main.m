@@ -182,7 +182,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         NSURL *projects=[documents URLByAppendingPathComponent:@"Projects" isDirectory:YES];
         NSURL *fixtures=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"project-example" isDirectory:YES];
         if(!RKInstallExample(projects,fixtures,&exampleError))[self append:exampleError?:@"Cannot prepare Example project."];
-        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"StressExample":@"project-stress",@"TargetSettingsExample":@"project-target-settings",@"ResumeExample":@"project-resume"};
+        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"StressExample":@"project-stress",@"TargetSettingsExample":@"project-target-settings",@"ResourceExample":@"project-resources",@"ResumeExample":@"project-resume"};
         for(NSString *folder in bundled){
             NSString *resource=bundled[folder];
             if(!RKInstallBundledProject(projects,[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES],folder,&exampleError))
