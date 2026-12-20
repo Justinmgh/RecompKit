@@ -9,10 +9,12 @@
 static uint32_t le(const unsigned char *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
 
 static int copy_name(const unsigned char *cmd, uint32_t size, char *out) {
+    if (size < 24) return 1;
     uint32_t off = le(cmd + 8);
-    if (size < 24 || off < 24 || off >= size) return 1;
+    if (off < 24 || off >= size) return 1;
     size_t room = size - off, n = strnlen((const char *)cmd + off, room);
     if (n == room || n == 0 || n >= RK_DYLIB_PATH_MAX) return 1;
+    for (size_t i = 0; i < n; i++) if (cmd[off+i] < 32 || cmd[off+i] >= 127) return 1;
     memcpy(out, cmd + off, n + 1);
     return 0;
 }
@@ -45,7 +47,7 @@ int rk_dylib_check(const char *path, rk_dylib_info *info) {
             info->platform = le(cmd + 8); info->minos = le(cmd + 12); info->sdk = le(cmd + 16);
         } else if (type == 0xd) {
             if (ids++ || copy_name(cmd, size, info->install_name)) { rc = 6; goto done; }
-        } else if (type == 0xc || type == 0x80000018u || type == 0x8000001fu || type == 0x23) {
+        } else if (type == 0xc || type == 0x80000018u || type == 0x8000001fu || type == 0x20 || type == 0x23) {
             if (info->dep_count >= RK_DYLIB_DEPS_MAX) { rc = 7; goto done; }
             if (copy_name(cmd, size, info->deps[info->dep_count++])) goto done;
         } else if (type == 0x1d) {
