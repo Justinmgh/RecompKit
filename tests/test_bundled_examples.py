@@ -7,6 +7,13 @@ class BundledExamples(unittest.TestCase):
             subprocess.run(['cc','-c',str(ROOT/'examples/library/libfactor.c'),'-o',str(obj)],check=True)
             subprocess.run(['ar','rcs',str(archive),str(obj)],check=True)
             subprocess.run([sys.executable,str(ROOT/'scripts/prepare-examples.py'),str(root),str(archive)],check=True)
+            fw=root/'fw/RKFx.framework';fw.mkdir(parents=True);(fw/'RKFx').write_bytes(b'x');(fw/'Info.plist').write_text('x')
+            subprocess.run([sys.executable,str(ROOT/'scripts/prepare-examples.py'),str(root),str(archive),str(fw)],check=True)
+            fd=json.loads((root/'project-framework/recompkit.json').read_text())
+            self.assertEqual(fd['schema'],2);self.assertEqual(fd['embedded_frameworks'],['Vendor/RKFx.framework'])
+            self.assertEqual(fd['resources'],['Assets','config.txt']);self.assertEqual(len(fd['library_targets']),2)
+            self.assertTrue((root/'project-framework/Vendor/RKFx.framework/RKFx').is_file())
+            self.assertIn('rk_fx_value',(root/'project-framework/helper.c').read_text())
             rp=root/'project-resources'
             rd=json.loads((rp/'recompkit.json').read_text())
             self.assertEqual(rd['schema'],2)

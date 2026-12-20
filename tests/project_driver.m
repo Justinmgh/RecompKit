@@ -120,6 +120,12 @@ static void testEmbeddedFrameworks(NSURL *root){
         d[@"embedded_frameworks"]=bad;writeManifest(root,d);check(!RKLoadProjectManifest(root,&why),"reject invalid framework list");
     }
     [fm removeItemAtURL:[root URLByAppendingPathComponent:@"Vendor"] error:NULL];
+    NSMutableDictionary *share=[@{@"schema":@2,@"name":@"Share",@"bundle_id":@"dev.example.share",@"sources":@[@"a.c"],@"file_sharing":@YES} mutableCopy];
+    writeManifest(root,share);
+    NSDictionary *shared=RKLoadProjectManifest(root,&why);
+    check(shared&&[shared[@"file_sharing"] boolValue],"file_sharing accepted in schema 2");
+    share[@"file_sharing"]=@1;writeManifest(root,share);check(!RKLoadProjectManifest(root,&why),"file_sharing rejects non-boolean");
+    share[@"file_sharing"]=@YES;share[@"schema"]=@1;writeManifest(root,share);check(!RKLoadProjectManifest(root,&why),"file_sharing rejects schema 1");
 }
 static void testBuildRetention(NSURL *temp){
     NSFileManager *fm=NSFileManager.defaultManager;

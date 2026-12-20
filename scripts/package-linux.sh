@@ -28,7 +28,16 @@ if [ "$(uname -s)" = Darwin ]; then
 else
   "${RK_AR:-llvm-ar}" --format=darwin rcs "$BUILD/libfactor.a" "$BUILD/libfactor.o"
 fi
-python3 "$ROOT/scripts/prepare-examples.py" "$APP" "$BUILD/libfactor.a"
+# Device fixture framework: flat iOS layout, install name @rpath/RKFx.framework/RKFx, unsigned.
+FW="$BUILD/RKFx.framework"
+mkdir -p "$FW"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O1 -c "$ROOT/examples/framework/rkfx.c" -o "$BUILD/rkfx.o"
+"$LINKER" -arch arm64 -dylib -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -install_name @rpath/RKFx.framework/RKFx -o "$FW/RKFx" "$BUILD/rkfx.o" -lSystem
+python3 - "$FW/Info.plist" <<'PY'
+import plistlib,sys
+plistlib.dump(dict(CFBundleIdentifier='dev.recompkit.rkfx',CFBundleName='RKFx',CFBundleExecutable='RKFx',CFBundlePackageType='FMWK',CFBundleVersion='1',CFBundleShortVersionString='1.0',MinimumOSVersion='16.0'),open(sys.argv[1],'wb'))
+PY
+python3 "$ROOT/scripts/prepare-examples.py" "$APP" "$BUILD/libfactor.a" "$FW"
 cp "$ROOT/LICENSE" "$APP/LICENSE-RecompKit.txt"
 cp "$UP/LICENSE" "$APP/LICENSE-ios-compiler.txt"
 cp "$ROOT/docs/THIRD_PARTY.md" "$APP/THIRD_PARTY.txt"

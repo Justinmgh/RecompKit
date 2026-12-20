@@ -173,7 +173,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks",@"file_sharing"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
@@ -276,8 +276,11 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         NSString *why=RKValidateEmbeddedFrameworks(root,embedded,NULL);
         if(why)return Reject(diagnostic,why);
     }
+    id sharing=d[@"file_sharing"];
+    if(sharing&&(!v2||archive||![sharing isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)sharing)!=CFBooleanGetTypeID()))
+        return Reject(diagnostic,@"file_sharing must be a boolean in an app manifest with schema 2.");
     return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded,@"file_sharing":@([sharing boolValue])};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];

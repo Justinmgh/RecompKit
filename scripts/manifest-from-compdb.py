@@ -67,7 +67,27 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False, resources=()):
+def order_targets(grouped,specs):
+    """Order archives so every target precedes the targets it depends on (dependents first, stable)."""
+    names=[t["name"] for t in grouped];deps={n:set() for n in names}
+    for spec in specs:
+        owner,sep,rest=spec.partition("=")
+        wanted=[d for d in rest.split(",") if d]
+        if not sep or owner not in deps or not wanted:raise ValueError(f"invalid --target-deps (unknown target or no dependencies): {spec}")
+        for d in wanted:
+            if d not in deps:raise ValueError(f"--target-deps {owner}: unknown dependency {d}")
+            if d==owner:raise ValueError(f"target {owner} cannot depend on itself")
+            deps[owner].add(d)
+    remaining=list(names);order=[]
+    while remaining:
+        # A target is ready when no remaining target depends on it.
+        ready=[n for n in remaining if not any(n in deps[o] for o in remaining if o!=n)]
+        if not ready:raise ValueError("cyclic library target dependencies: "+", ".join(remaining))
+        order.append(ready[0]);remaining.remove(ready[0])
+    by_name={t["name"]:t for t in grouped}
+    return [by_name[n] for n in order]
+
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=()):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
@@ -206,6 +226,9 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     data=dict(schema=schema,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=app_sources,
                 optimization=common[0],include_dirs=common[1],defines=common[2],
                 frameworks=frameworks,static_libraries=libs)
+    if target_deps:
+        if not grouped:raise ValueError("--target-deps requires --library-target")
+        grouped=order_targets(grouped,target_deps)
     if grouped:data["library_targets"]=grouped
     if product_type!="app":data["product_type"]=product_type
     if resources:
@@ -254,7 +277,7 @@ def expand_response_files(root,directory,argv):
         if len(out)>4096:raise ValueError('expanded command exceeds 4096 arguments')
     return out
 
-def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=()):
+def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=()):
     """Collect first blocker per command, then check full-project settings if possible.
 
     This is read-only diagnostics, not a way to relax the strict converter.
@@ -282,7 +305,7 @@ def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), lib
     project_error=None;notes=[]
     if not blockers:
         try:
-            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings,resources)
+            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings,resources,target_deps)
         except (OSError,ValueError,TypeError,KeyError) as e:
             project_error=str(e)
     return dict(schema=1,commands=len(entries),supported_commands=supported,excluded_commands=skipped,
@@ -300,6 +323,7 @@ def main():
     parser.epilog='The manifest omits debug information, warning policy, and diagnostic formatting; -isystem becomes a normal include path.'
     parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
     parser.add_argument('--library-target',action='append',default=[],metavar='NAME=GLOB',help='ordered source archive target; patterns must be disjoint')
+    parser.add_argument('--target-deps',action='append',default=[],metavar='NAME=DEP[,DEP]',help='NAME links against DEP archives; emitted order places dependents before dependencies')
     parser.add_argument('--product-type',choices=['app','static_library'],default='app')
     parser.add_argument('--per-target-settings',action='store_true',help='emit manifest schema 2 with optimization/include/define overrides per --library-target')
     parser.add_argument('--audit',action='store_true',help='report first blocker per command and full-project compatibility; no manifest is emitted')
@@ -313,11 +337,11 @@ def main():
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
         if args.audit:
-            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings,args.resource)
+            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps)
             sys.stdout.write(json.dumps(result,indent=2,ensure_ascii=True)+'\n')
             return 0 if result['compatible'] else 2
         notes=[]
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings,args.resource)
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps)
         for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2

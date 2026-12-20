@@ -78,4 +78,13 @@ class FrameworkTests(unittest.TestCase):
         ok=lambda s:self.dep(s.encode(),stems,2)
         self.assertTrue(all(ok(x) for x in ('/usr/lib/libc++.1.dylib','/System/Library/Frameworks/UIKit.framework/UIKit','@rpath/Bar.framework/Bar')))
         self.assertFalse(any(ok(x) for x in ('@rpath/Baz.framework/Baz','/opt/x.dylib','@loader_path/x','/usr/lib/../../x','/Users/me/Foo','@rpath/Foo.framework/../x')))
+class DriverTests(unittest.TestCase):
+    def test_preflight_driver_builds_and_reports_reasons(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe=pathlib.Path(d)/'drv'
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I',str(ROOT/'src'),str(ROOT/'tests/framework_check_driver.c'),str(ROOT/'src/rk_framework.c'),'-o',str(exe)],check=True)
+            junk=pathlib.Path(d)/'junk';junk.write_bytes(b'\0'*64)
+            self.assertEqual(subprocess.run([exe,'dylib',str(junk)]).returncode,2)
+            self.assertEqual(subprocess.run([exe,'dylib',str(junk)+'x']).returncode,1)
+            self.assertEqual(subprocess.run([exe,'bogus',str(junk)]).returncode,64)
 if __name__=='__main__':unittest.main()

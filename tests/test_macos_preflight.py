@@ -61,6 +61,7 @@ done''')
         # Stub the existing independent Apple archive/language checks. The
         # actual script still runs unchanged on macOS, not in this harness.
         (self.scripts/"test-project-macos.sh").write_text('echo archive-language-check >> "$LOG"\n')
+        (self.scripts/"test-framework-macos.sh").write_text('echo dylib-link-check >> "$LOG"\n')
 
     def tearDown(self):
         self.temp.cleanup()
@@ -80,7 +81,7 @@ done''')
         log=self.log.read_text()
         self.assertIn("fetch --no-tags --depth=1 https://github.com/mezyqq/ios-compiler.git "+PIN,log)
         self.assertIn("show "+PIN+":ioscc.h",log)
-        for part in ("sdk_driver.m","project_driver.m","archive-language-check","-fsyntax-only","rk_archive_write.c"):
+        for part in ("sdk_driver.m","project_driver.m","archive-language-check","dylib-link-check","-fsyntax-only","rk_archive_write.c"):
             self.assertIn(part,log)
         self.assertIn("Embedded LLVM, IPA packaging and device launch were not tested",r.stdout)
         # Temp header/host executables must be cleaned.

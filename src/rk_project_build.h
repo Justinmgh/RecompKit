@@ -255,10 +255,12 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         if(!rc)rc=stage(@"Package project IPA",report,reportURL,^int{
             NSURL *plist=[work URLByAppendingPathComponent:@"Info.plist"];
             NSArray *orient=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationLandscapeLeft",@"UIInterfaceOrientationLandscapeRight"];
-            NSDictionary *info=@{@"CFBundleIdentifier":manifest[@"bundle_id"],@"CFBundleName":name,@"CFBundleDisplayName":name,
+            NSMutableDictionary *info=[@{@"CFBundleIdentifier":manifest[@"bundle_id"],@"CFBundleName":name,@"CFBundleDisplayName":name,
                 @"CFBundleExecutable":name,@"CFBundlePackageType":@"APPL",@"CFBundleVersion":manifest[@"build"],@"CFBundleShortVersionString":manifest[@"version"],
                 @"MinimumOSVersion":@"16.0",@"UIDeviceFamily":@[@1,@2],@"CFBundleSupportedPlatforms":@[@"iPhoneOS"],@"UILaunchScreen":@{},
-                @"UISupportedInterfaceOrientations":orient,@"UISupportedInterfaceOrientations~ipad":[orient arrayByAddingObject:@"UIInterfaceOrientationPortraitUpsideDown"]};
+                @"UISupportedInterfaceOrientations":orient,@"UISupportedInterfaceOrientations~ipad":[orient arrayByAddingObject:@"UIInterfaceOrientationPortraitUpsideDown"]} mutableCopy];
+            // Opt-in so the app appears in Files; the default stays minimal.
+            if([manifest[@"file_sharing"] boolValue])[info addEntriesFromDictionary:@{@"UIFileSharingEnabled":@YES,@"LSSupportsOpeningDocumentsInPlace":@YES}];
             NSData *p=[NSPropertyListSerialization dataWithPropertyList:info format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
             if(!p||![p writeToURL:plist options:NSDataWritingAtomic error:NULL])return 7;
             NSString *baseName=[NSString stringWithFormat:@"Payload/%@.app/",name];
