@@ -45,8 +45,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: RecompKit-0.5.0-build7-bootstrap
+          name: RecompKit-0.6.0-build8-bootstrap
           path: |
-            dist/RecompKit-0.5.0-build7-bootstrap.ipa
+            dist/RecompKit-0.6.0-build8-bootstrap.ipa
             dist/bootstrap.log
           if-no-files-found: warn

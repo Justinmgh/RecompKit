@@ -5,6 +5,7 @@
 @interface RKProjectList : UITableViewController
 @property(nonatomic,strong) NSURL *projects;
 @property(nonatomic,copy) void (^onSelect)(NSString *folder);
+@property(nonatomic,copy) void (^onCheckpoint)(NSString *folder);
 @property(nonatomic,strong) NSArray<NSDictionary *> *rows;
 @end
 @implementation RKProjectList
@@ -30,7 +31,7 @@
         NSString *kind=[manifest[@"product_type"] isEqual:@"static_library"]?@"Archive":@"App";
         [rows addObject:@{@"folder":folder,@"name":manifest[@"name"]?:folder,
             @"detail":manifest?[NSString stringWithFormat:@"%@ • %@ • %lu sources • %lu libraries",folder,kind,(unsigned long)sourceCount,(unsigned long)([manifest[@"static_libraries"] count]+[manifest[@"library_targets"] count])]:(problem?:@"Invalid manifest"),
-            @"ready":@(manifest!=nil)}];
+            @"ready":@(manifest!=nil),@"checkpoint":@(manifest!=nil&&sourceCount>12)}];
     }
     [rows sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"folder" ascending:YES selector:@selector(localizedStandardCompare:)]]];
     self.rows=rows;
@@ -49,6 +50,20 @@
     cell.accessoryType=ready?UITableViewCellAccessoryDisclosureIndicator:UITableViewCellAccessoryNone;
     cell.selectionStyle=ready?UITableViewCellSelectionStyleDefault:UITableViewCellSelectionStyleNone;
     return cell;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    (void)tableView;(void)point;
+    NSDictionary *row=self.rows[indexPath.row];
+    if(![row[@"checkpoint"] boolValue]||!self.onCheckpoint)return nil;
+    NSString *folder=row[@"folder"];
+    __weak RKProjectList *weakSelf=self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions){
+        (void)suggestedActions;
+        UIAction *action=[UIAction actionWithTitle:@"Test stop after 12 objects" image:nil identifier:nil handler:^(__kindof UIAction *item){
+            (void)item;RKProjectList *list=weakSelf;if(list.onCheckpoint)list.onCheckpoint(folder);
+        }];
+        return [UIMenu menuWithTitle:@"" children:@[action]];
+    }];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath{
     [tableView deselectRowAtIndexPath:indexPath animated:YES];

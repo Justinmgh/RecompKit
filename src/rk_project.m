@@ -175,7 +175,7 @@ static int CacheRootStatus(NSURL *cache){
 static NSURL *Entry(NSURL *cache,NSString *key) {
     return cache.isFileURL&&Match(key,@"\\A[0-9a-f]{64}\\z",64)?[cache URLByAppendingPathComponent:key isDirectory:YES]:nil;
 }
-BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
+static BOOL Restore(NSURL *cache, NSString *key, NSURL *destination, NSDate **touched) {
     if(CacheRootStatus(cache)!=1||!destination.isFileURL)return NO;
     NSURL *entry=Entry(cache,key);
     if (!entry || !RKProjectChild(cache,key,YES)) return NO;
@@ -195,8 +195,12 @@ BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination) {
         [RKFileSHA256(partial) isEqualToString:expected]&&[fm moveItemAtURL:partial toURL:destination error:NULL];
     if(!ok){[fm removeItemAtURL:partial error:NULL];return NO;}
     // Touch only after a fully verified restore. Directory timestamp is the LRU clock.
-    [fm setAttributes:@{NSFileModificationDate:[NSDate date]} ofItemAtPath:entry.path error:NULL];
+    NSDate *now=[NSDate date];
+    if([fm setAttributes:@{NSFileModificationDate:now} ofItemAtPath:entry.path error:NULL]&&touched)*touched=now;
     return YES;
+}
+BOOL RKRestoreObject(NSURL *cache, NSString *key, NSURL *destination){
+    return Restore(cache,key,destination,NULL);
 }
 NSURL *RKObjectCacheURL(void){
     NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
@@ -268,54 +272,110 @@ BOOL RKClearObjectCache(NSURL *cache){
     for(NSDictionary *entry in entries)if(![fm removeItemAtURL:Entry(cache,entry[@"key"]) error:NULL])ok=NO;
     return ok;
 }
-static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long budget,BOOL evict){
-    NSURL *entry=Entry(cache,key);
-    if(!entry)return NO;
-    NSFileManager *fm=NSFileManager.defaultManager;
-    if(!EnsureCacheRoot(cache))return NO;
-    NSNumber *size=nil;
-    if(![object getResourceValue:&size forKey:NSURLFileSizeKey error:NULL])return NO;
-    unsigned long long incoming=size.unsignedLongLongValue;
-    if(!incoming||incoming>64ull*1024*1024||incoming>budget)return NO;
-    NSString *hash=RKFileSHA256(object);
-    if(!hash)return NO;
-    struct stat existing;
-    BOOL replacing=lstat(entry.path.fileSystemRepresentation,&existing)==0;
-    if(replacing?!S_ISDIR(existing.st_mode):errno!=ENOENT)return NO;
-    // Interrupted staging cleanup belongs to prepare or explicit serial clear,
-    // never to an individual store. Parallel writers are not supported.
-    NSArray *entries=CacheEntries(cache,NO,NULL);
-    if(!entries)return NO;
-    unsigned long long used=0;
-    NSMutableArray *candidates=[NSMutableArray array];
+@interface RKObjectCacheSession ()
+@property(nonatomic,strong) NSURL *root;
+@property(nonatomic,strong) NSMutableDictionary<NSString *,NSDictionary *> *index;
+@property(nonatomic) unsigned long long used,budget;
+@property(nonatomic) BOOL evict,valid;
+@property(nonatomic) NSUInteger evictions;
+@end
+
+@implementation RKObjectCacheSession
++ (instancetype)openCache:(NSURL *)cache budget:(unsigned long long)budget evict:(BOOL)evict recoverPending:(BOOL)recover removed:(NSUInteger *)removed{
+    if(removed)*removed=0;
+    if(!EnsureCacheRoot(cache))return nil;
+    NSArray *entries=CacheEntries(cache,recover,removed);
+    if(!entries)return nil;
+    RKObjectCacheSession *session=[self new];
+    session.root=cache;session.budget=budget;session.evict=evict;
+    session.index=[NSMutableDictionary dictionaryWithCapacity:entries.count];
     for(NSDictionary *item in entries){
-        if([item[@"key"] isEqualToString:key])continue;
         unsigned long long bytes=[item[@"bytes"] unsignedLongLongValue];
-        if(bytes>ULLONG_MAX-used)return NO;
-        used+=bytes;[candidates addObject:item];
+        if(bytes>ULLONG_MAX-session.used)return nil;
+        session.used+=bytes;session.index[item[@"key"]]=item;
     }
-    if(used>budget-incoming&&!evict)return NO;
-    if(used>budget-incoming){
-        [candidates sortUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
-                                             [NSSortDescriptor sortDescriptorWithKey:@"key" ascending:YES]]];
-        for(NSDictionary *item in candidates){
-            if(used<=budget-incoming)break;
-            if(![fm removeItemAtURL:Entry(cache,item[@"key"]) error:NULL])return NO;
-            used-=[item[@"bytes"] unsignedLongLongValue];
-        }
+    session.valid=YES;return session;
+}
+- (NSDictionary *)stats{
+    return @{@"available":@(_valid),@"entries":@(_index.count),@"bytes":@(_used),
+             @"directory_scans":@1,@"evictions":@(_evictions)};
+}
+- (BOOL)restoreKey:(NSString *)key to:(NSURL *)destination{
+    if(!_valid||!Entry(_root,key)||!_index[key])return NO;
+    NSDate *touched=nil;
+    if(!Restore(_root,key,destination,&touched))return NO;
+    if(touched){
+        NSDictionary *old=_index[key];
+        _index[key]=@{@"key":key,@"bytes":old[@"bytes"],@"date":touched};
     }
-    if(used>budget-incoming)return NO;
-    // Remove only disposable cache entries; never project files. Leave room before staging.
-    if(replacing&&![fm removeItemAtURL:entry error:NULL])return NO;
-    NSURL *tmp=[cache URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    return YES;
+}
+- (BOOL)removeKey:(NSString *)key{
+    NSDictionary *old=_index[key];
+    NSURL *entry=Entry(_root,key);
+    if(!old||!entry||!RKProjectChild(_root,key,YES)||
+       ![NSFileManager.defaultManager removeItemAtURL:entry error:NULL]){
+        _valid=NO;return NO;
+    }
+    _used-=[old[@"bytes"] unsignedLongLongValue];
+    [_index removeObjectForKey:key];
+    return YES;
+}
+- (BOOL)storeKey:(NSString *)key object:(NSURL *)object{
+    if(!_valid||CacheRootStatus(_root)!=1){_valid=NO;return NO;}
+    NSURL *entry=Entry(_root,key);
+    if(!entry||!object.isFileURL)return NO;
+    NSFileManager *fm=NSFileManager.defaultManager;
+    struct stat inputStat,existing;
+    if(lstat(object.path.fileSystemRepresentation,&inputStat)||!S_ISREG(inputStat.st_mode)||inputStat.st_size<=0)return NO;
+    unsigned long long incoming=(unsigned long long)inputStat.st_size;
+    if(incoming>64ull*1024*1024||incoming>_budget)return NO;
+    NSString *hash=RKFileSHA256(object);if(!hash)return NO;
+    BOOL replacing=lstat(entry.path.fileSystemRepresentation,&existing)==0;
+    if((replacing?!S_ISDIR(existing.st_mode):errno!=ENOENT)||replacing!=(_index[key]!=nil)){
+        _valid=NO;return NO; // external mutation or inspection failure: fail closed
+    }
+    unsigned long long oldBytes=[_index[key][@"bytes"] unsignedLongLongValue];
+    unsigned long long usedWithoutOld=_used-oldBytes;
+    if(usedWithoutOld>_budget-incoming&&!_evict)return NO;
+    // Stage and verify the replacement before deleting any committed objects.
+    // The committed-object budget remains unchanged; one pending object (<=64 MiB)
+    // can temporarily exceed it. Failed staging cannot evict useful entries.
+    NSURL *tmp=[_root URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:nil error:NULL])return NO;
     NSURL *staged=[tmp URLByAppendingPathComponent:@"object.o"];
-    BOOL ok=[fm copyItemAtURL:object toURL:staged error:NULL]&&
-        [RKFileSHA256(staged) isEqualToString:hash]&&
+    BOOL ok=[fm copyItemAtURL:object toURL:staged error:NULL]&&[RKFileSHA256(staged) isEqualToString:hash]&&
         [hash writeToURL:[tmp URLByAppendingPathComponent:@"sha256"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    struct stat stagedStat;
+    if(ok)ok=lstat(staged.path.fileSystemRepresentation,&stagedStat)==0&&S_ISREG(stagedStat.st_mode)&&
+        (unsigned long long)stagedStat.st_size==incoming;
+    if(ok&&usedWithoutOld>_budget-incoming){
+        NSArray *candidates=[_index.allValues sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
+            [NSSortDescriptor sortDescriptorWithKey:@"key" ascending:YES]]];
+        for(NSDictionary *item in candidates){
+            if(usedWithoutOld<=_budget-incoming)break;
+            NSString *candidate=item[@"key"];
+            if([candidate isEqual:key])continue;
+            if(![self removeKey:candidate]){ok=NO;break;}
+            _evictions++;usedWithoutOld=_used-oldBytes;
+        }
+    }
+    if(usedWithoutOld>_budget-incoming)ok=NO;
+    if(ok&&replacing)ok=[self removeKey:key];
     if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
-    if(!ok)[fm removeItemAtURL:tmp error:NULL];
-    return ok;
+    if(!ok){
+        if(![fm removeItemAtURL:tmp error:NULL])_valid=NO;
+        return NO;
+    }
+    _index[key]=@{@"key":key,@"bytes":@(incoming),@"date":[NSDate date]};
+    _used+=incoming;
+    return YES;
+}
+@end
+
+static BOOL Store(NSURL *cache,NSString *key,NSURL *object,unsigned long long budget,BOOL evict){
+    if(!Entry(cache,key))return NO;
+    return [[RKObjectCacheSession openCache:cache budget:budget evict:evict recoverPending:NO removed:NULL] storeKey:key object:object];
 }
 BOOL RKStoreObject(NSURL *cache,NSString *key,NSURL *object){
     return Store(cache,key,object,512ull*1024*1024,YES);

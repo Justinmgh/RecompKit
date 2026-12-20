@@ -180,6 +180,31 @@ int main(void){
             check(RKClearObjectCache(lru),"clear cache");
             check([RKObjectCacheStats(lru)[@"entries"] unsignedIntegerValue]==0,"empty cache");
             check([fm fileExistsAtPath:source.path],"clear keeps project source");
+            // One indexed session across a sequence of stores and a verified hit.
+            NSURL *indexed=[temp URLByAppendingPathComponent:@"indexed-cache" isDirectory:YES];
+            RKObjectCacheSession *session=[RKObjectCacheSession openCache:indexed budget:8 evict:YES recoverPending:YES removed:NULL];
+            check(session!=nil,"open indexed cache");
+            check([session storeKey:k object:other]&&[session storeKey:k2 object:other],"index fill");
+            // Ensure a deterministic LRU order even on coarse clocks by waiting briefly.
+            [NSThread sleepForTimeInterval:0.01];
+            check([session restoreKey:k to:[temp URLByAppendingPathComponent:@"index-hit.o"]],"index touch");
+            check([session storeKey:k3 object:other],"index eviction");
+            check(![session restoreKey:k2 to:[temp URLByAppendingPathComponent:@"index-evicted.o"]],"index evicts untouched key");
+            NSDictionary *sessionStats=[session stats],*diskStats=RKObjectCacheStats(indexed);
+            check([sessionStats[@"directory_scans"] unsignedIntegerValue]==1&&[sessionStats[@"evictions"] unsignedIntegerValue]==1,"one initial scan and one eviction");
+            check([sessionStats[@"bytes"] isEqual:diskStats[@"bytes"]]&&[sessionStats[@"entries"] isEqual:diskStats[@"entries"]],"index/disk agreement");
+            RKObjectCacheSession *reopened=[RKObjectCacheSession openCache:indexed budget:8 evict:YES recoverPending:YES removed:NULL];
+            check([reopened restoreKey:k3 to:[temp URLByAppendingPathComponent:@"index-reopened.o"]],"reopened session reuses committed entry");
+            // A corrupted object still misses and is repaired under the same key.
+            writeText([[indexed URLByAppendingPathComponent:k3] URLByAppendingPathComponent:@"object.o"],@"oops");
+            check(![reopened restoreKey:k3 to:[temp URLByAppendingPathComponent:@"index-corrupt.o"]],"index retains hash verification");
+            check([reopened storeKey:k3 object:other],"index same-size repair at capacity");
+            check([reopened restoreKey:k3 to:[temp URLByAppendingPathComponent:@"index-repaired.o"]],"index repaired hit");
+            NSURL *external=[temp URLByAppendingPathComponent:@"external-cache" isDirectory:YES];
+            RKObjectCacheSession *stale=[RKObjectCacheSession openCache:external budget:8 evict:YES recoverPending:YES removed:NULL];
+            check(RKStoreObject(external,k,other),"unexpected external insertion fixture");
+            check(![stale storeKey:k object:other]&&![[stale stats][@"available"] boolValue],"stale index rejects unexpected entry");
+            check(RKRestoreObject(external,k,[temp URLByAppendingPathComponent:@"external-kept.o"]),"unexpected entry preserved");
             puts("Project manifest and persistent object cache regression checks passed");
         } @finally {[fm removeItemAtURL:temp error:NULL];}
     }
