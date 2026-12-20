@@ -383,7 +383,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     }}
     if(ipa)report[@"output_filename"]=ipa.lastPathComponent;
     BOOL stopped=!ipa&&report[@"stop_reason"]!=nil;
-    if(stopped)result=@"Build stopped safely. Rerun the same project normally to reuse verified cached objects.";
+    if(stopped)result=self.projectRoot?@"Build stopped safely. Rerun the same project normally to reuse verified cached objects.":@"Compiler self-test stopped safely. Run the entire self-test again; it does not reuse the project object cache.";
     report[@"status"]=ipa?(self.projectRoot?@"passed_project_build":@"passed_build_suite"):(stopped?@"stopped":@"failed");
     report[@"summary"]=result?:@"Build failed";
     if(!saveReport(report,reportURL)){ipa=nil;result=@"Unable to persist final report.";}
