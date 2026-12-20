@@ -46,7 +46,7 @@ class PrebuiltTests(unittest.TestCase):
         log = self.root / "calls"
         env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ["PATH"],
                    FAKE_SDK=str(sdk), FAKE_BIN=str(tools), LOG=str(log),
-                   RK_PREBUILT_ROOT=str(self.root / "prebuilt"), RK_FORCE_LLVM="0")
+                   RK_PREBUILT_ROOT=str(self.root / "prebuilt"), RK_FORCE_LLVM="0", RK_SKIP_IPA_VERIFY="1")
         def stub(path, body):
             path.write_text("#!/bin/bash\nset -euo pipefail\n"+body+"\n")
             path.chmod(0o755)
@@ -70,9 +70,17 @@ class PrebuiltTests(unittest.TestCase):
         result = subprocess.run(cmd, env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Verified prebuilt LLVM cache hit", result.stdout)
+        self.assertFalse((Path(env["RK_PREBUILT_ROOT"]) / (".rk-staged-" + identity)).exists())
         self.assertEqual(log.read_text().splitlines(), ["preflight", "package "+str(target)])
         (sdk / "SDKSettings.json").write_text('{"changed": true}')
         self.assertNotEqual(subprocess.check_output(cmd+["--identity"], env=env, text=True).strip(), identity)
+
+    def test_workflow_supersedes_corrupt_entries(self):
+        flow = (ROOT / ".github/workflows/bootstrap-macos.yml").read_text()
+        self.assertIn("restore-keys", flow)
+        self.assertIn("github.run_id", flow)
+        self.assertIn(".rk-staged-", flow)
+        self.assertNotIn("cache-hit != 'true'", flow.split("Save verified prebuilt toolchain")[1][:200])
 
     def test_roundtrip(self):
         cache.verify(self.dest, KEY)

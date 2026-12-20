@@ -29,3 +29,15 @@ Same sources, frameworks, link inputs (libioscc first, then LLVM archives), bund
 
 ## Library link order
 `manifest-from-compdb.py --target-deps NAME=DEP[,DEP]` orders archive targets dependents-first and rejects unknown names, self-dependencies and cycles. The builder itself does not interpret dependencies; order is the emitted `library_targets` order.
+
+## Build 10 verification additions (host-tested; device steps pending)
+- `prepare-selfhost.py` now runs `verify-selfhost.py` (lock hashes, no symlinks, manifest references, indexed archives, libioscc first, licenses, resource headers, `file_sharing`) before publishing. `--samples-archive/--samples-framework` also exports the sample projects to `samples/` (copy individual `samples/project-*` folders into Projects).
+- Link order: builder passes objects, source archives, prebuilt archives (libioscc, then LLVM, alphabetical), embedded framework binaries, `-rpath`, `-framework`s, `-lSystem -lobjc -lc++`. Mach-O linkers resolve archives order-independently, so no dependency-driven LLVM ordering is required; a test pins the order and the framework/library set against `package-linux.sh`. Difference: the packager uses `-dead_strip`, the on-device builder does not (larger binary, same behavior). **Not verified with ld64.lld on device.**
+- `verify-ipa.py` (run by `bootstrap-macos.sh`) checks single .app, safe names, thin arm64 executable, framework dylibs, resources, self-host content and Files keys. It does not verify signatures.
+- Build report `resource_diagnostics` (physical memory, `os_proc_available_memory`, free storage, total link-input bytes, thermal/low-power); the build refuses to start linking with <256 MiB free (exit 11) and warns with >512 MiB inputs or <1 GiB free.
+- Prebuilt cache recovery: the workflow never exact-hits; restore uses the newest `rk-prebuilt-v1-<identity>-*` entry, and a new entry is saved only when `bootstrap-macos.sh` restaged (marker `.rk-staged-<identity>`), so a corrupt entry is superseded and does not force repeated LLVM rebuilds.
+
+## Device acceptance (self-host)
+1. Build `samples/project-framework`; expect resources OK, framework embedded, unsigned IPA; re-sign app + `Frameworks/RKFx.framework` externally and launch. Edit `shared/common.h`: only dependent objects miss.
+2. Check the report's `resource_diagnostics`; note peak footprint during a large link.
+3. Build the exported self-host project; record time, peak memory, free storage, IPA size; run `verify-ipa.py --selfhost` on the exported IPA; re-sign, install as `dev.recompkit.selfhost`, run the compiler self-test.

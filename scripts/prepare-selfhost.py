@@ -17,6 +17,14 @@ _spec = importlib.util.spec_from_file_location("prebuilt", ROOT / "scripts/prebu
 prebuilt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(prebuilt)
 
+def _load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verifier = _load("verify_selfhost", "verify-selfhost.py")
 VERSION, BUILD = "0.8.0", "10"
 BUNDLE_ID = "dev.recompkit.selfhost"
 FRAMEWORKS = ["UIKit", "Foundation", "UniformTypeIdentifiers", "CoreFoundation", "Security"]
@@ -37,7 +45,7 @@ def put(src, dst):
     shutil.copyfile(src, dst)
 
 
-def assemble(toolchain, key, dest):
+def assemble(toolchain, key, dest, samples=None):
     prebuilt.verify(toolchain, key)  # identity, inventory, symlinks and checksums
     toolchain = pathlib.Path(toolchain)
     src_files = sorted(p for p in (ROOT / "src").iterdir() if p.suffix in (".c", ".m", ".h") and p.is_file() and not p.is_symlink())
@@ -80,6 +88,10 @@ def assemble(toolchain, key, dest):
                 total += p.stat().st_size
     if count > MAX_RESOURCE_FILES or total > MAX_RESOURCE_BYTES:
         raise ValueError(f"resources exceed limits ({count} files, {total} bytes)")
+    if samples:
+        # Sample projects (library, archives, resources, framework) as sibling projects, not built into the app.
+        archive, framework = samples
+        _load("prepare_examples", "prepare-examples.py").prepare(dest / "samples", archive, framework)
     manifest = {
         "schema": 2, "name": "RecompKit", "bundle_id": BUNDLE_ID, "version": VERSION, "build": BUILD,
         "sources": [f"src/{p.name}" for p in sources], "include_dirs": ["include", "src"],
@@ -90,6 +102,9 @@ def assemble(toolchain, key, dest):
     lock = {"toolchain_key": key,
             "files": {p.relative_to(dest).as_posix(): sha(p) for p in sorted(dest.rglob("*")) if p.is_file()}}
     (dest / "selfhost.lock.json").write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n")
+    problems = verifier.verify(dest)
+    if problems:
+        raise ValueError("self-host export failed verification: " + "; ".join(problems[:5]))
     return manifest
 
 
@@ -98,7 +113,11 @@ def main():
     ap.add_argument("toolchain", type=pathlib.Path, help="staged prebuilt toolchain (see prebuilt-toolchain.py)")
     ap.add_argument("key", help="64-hex identity the toolchain was staged with")
     ap.add_argument("out", type=pathlib.Path, help="new project directory (must not exist)")
+    ap.add_argument("--samples-archive", type=pathlib.Path, help="indexed ARM64 libfactor.a; with --samples-framework exports sample projects to samples/")
+    ap.add_argument("--samples-framework", type=pathlib.Path, help="built RKFx.framework directory")
     args = ap.parse_args()
+    if bool(args.samples_archive) != bool(args.samples_framework):
+        ap.error("--samples-archive and --samples-framework must be used together")
     if not re.fullmatch(r"[0-9a-f]{64}", args.key):
         ap.error("key must be a complete SHA-256 identity")
     if args.out.exists() or args.out.is_symlink():
@@ -109,7 +128,8 @@ def main():
         dest = pathlib.Path(temp) / "project"
         dest.mkdir()
         try:
-            manifest = assemble(args.toolchain, args.key, dest)
+            manifest = assemble(args.toolchain, args.key, dest,
+                                (args.samples_archive, args.samples_framework) if args.samples_archive else None)
         except (OSError, ValueError, RecursionError) as exc:
             print(f"prepare-selfhost: {exc}", file=sys.stderr)
             return 2

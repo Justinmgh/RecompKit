@@ -79,3 +79,7 @@
 ## Build 10 self-hosting preparation (host-only)
 - Added `prepare-selfhost.py`, `prepare-generated.py`, converter `--target-deps`, schema 2 `file_sharing`, `project-framework` fixture, `tests/framework_check_driver.c` and `scripts/test-framework-macos.sh` (real ARM64 iOS dylib build, rk_framework validation, macOS-platform rejection, direct-dylib app link with `-rpath`, `otool` inspection; wired into `preflight-macos.sh`).
 - Run: Linux host suite (see handoff for count). **Not run:** macOS preflight (including the new dylib step), Foundation loader/driver cases for `file_sharing` and frameworks, `package-linux.sh` framework build, any iPad execution.
+
+## Build 10 review batch
+- Fixed Actions run 50586483057: `test_resources` created case-only name pairs (`A`/`a`, `Dir`/`dir`, `Case/F`/`f`), impossible on macOS' case-insensitive APFS. Case-only collision tests now run only on case-sensitive volumes (probe in the test); unsafe-name, reserved-name and exact-duplicate coverage runs everywhere.
+- Host suite: 161 tests pass on Linux. **Not run:** macOS rerun of the fix, Foundation driver, preflight, device. New: `verify-ipa.py`, `verify-selfhost.py`, cache recovery, diagnostics (ObjC, uncompiled here).
