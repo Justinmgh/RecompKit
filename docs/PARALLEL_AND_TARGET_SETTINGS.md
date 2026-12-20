@@ -1,10 +1,10 @@
 # Prerequisites: parallel compilation, preprocessing shortcuts, per-target settings
-Analysis only; nothing here is enabled. Upstream `ioscc` is not in this repository and was not audited.
+No concurrent compiler calls are enabled. Follow-up source inspection at the pinned upstream commit [68c641b](https://github.com/mezyqq/ios-compiler/blob/68c641b8a7463012ed04e6ca486a3bbdf10d23e9/ioscc.cpp) confirms global option resets, installation/removal of LLVM fatal-error handlers, process-wide crash-recovery toggles, shared diagnostic streams and an unsynchronized static linker failure flag. The upstream header explicitly prohibits concurrency. This is a source review of the wrapper, not a complete LLVM audit or runtime proof.
 
 ## Parallel LLVM calls (blocked)
 Required before any enablement, in order:
 1. Audit upstream `ioscc_cc` for process-global state: LLVM `cl::opt`/`ManagedStatic`, `llvm_shutdown`, cwd changes, `errs()/outs()` or fd redirection (`dup2` of stdout/stderr used for build.log), `exit()`/`abort()` paths, static `argv` copies, locale/env use. A global fd redirect alone makes concurrent log capture incorrect.
-2. Add one process-wide mutex inside `invoke()` (src/main.m) as defence in depth; today safety only relies on the UI `busy` flag and the single build thread.
+2. A process-wide mutex now serializes `invoke()` (src/main.m) as defence in depth. It does not make upstream reentrant or protect unrelated future calls outside invoke.
 3. Per-thread stacks ≥ 8 MiB (current build thread is 16 MiB) and a memory budget: measure peak footprint per TU (ScaleExample serial peak 246 MiB sampled) before choosing N on 12 GB; honour `NSProcessInfo` thermal state.
 4. Deterministic merge: results stored by source index, cache index (`RKObjectCacheSession`) is single-writer and unsynchronised, so cache stores must stay on one thread (workers only compile; the coordinator restores/stores).
 5. Journal/report writes stay on the coordinator; `stages.ndjson` assumes strictly alternating start/finish records, so parallel stages need per-worker lanes or a changed reader.
