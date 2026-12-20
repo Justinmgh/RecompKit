@@ -35,6 +35,53 @@ NSURL *RKProjectChild(NSURL *root, NSString *relative, BOOL directory) {
     }
     return url;
 }
+// A terminal report is atomically published by runBuild. A missing, malformed
+// or running snapshot cannot establish completion; retain those diagnostics.
+static NSDate *RKFinishedBuildDate(NSURL *builds, NSString *name) {
+    struct stat st;
+    if(!builds.isFileURL||lstat(builds.fileSystemRepresentation,&st)!=0||!S_ISDIR(st.st_mode))return nil;
+    if(!Match(name,@"\\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\\z",36))return nil;
+    NSURL *run=RKProjectChild(builds,name,YES);
+    NSURL *report=run?RKProjectChild(run,@"report.json",NO):nil;
+    if(!report||lstat(report.fileSystemRepresentation,&st)!=0||!S_ISREG(st.st_mode)||
+       st.st_size<=0||st.st_size>16*1024*1024)return nil;
+    NSData *data=[NSData dataWithContentsOfURL:report options:0 error:NULL];
+    id record=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+    if(![record isKindOfClass:NSDictionary.class]||
+       ![record[@"schema"] isEqual:@1]||
+       CFGetTypeID((__bridge CFTypeRef)record[@"schema"])==CFBooleanGetTypeID()||
+       ![record[@"steps"] isKindOfClass:NSArray.class]||
+       ![record[@"summary"] isKindOfClass:NSString.class]||
+       ![@[@"passed_project_build",@"passed_build_suite",@"failed",@"stopped"] containsObject:record[@"status"]?:NSNull.null])return nil;
+    NSDate *date=nil;
+    return [report getResourceValue:&date forKey:NSURLContentModificationDateKey error:NULL]?date:nil;
+}
+NSArray<NSString *> *RKOldBuildFolders(NSURL *builds, NSUInteger keep, NSString *protectedName) {
+    struct stat st;
+    if(!builds.isFileURL||lstat(builds.fileSystemRepresentation,&st)!=0||!S_ISDIR(st.st_mode))return @[];
+    NSArray<NSURL *> *children=[NSFileManager.defaultManager contentsOfDirectoryAtURL:builds includingPropertiesForKeys:nil options:0 error:NULL];
+    NSMutableDictionary<NSString *,NSDate *> *dates=[NSMutableDictionary dictionary];
+    for(NSURL *child in children){
+        NSDate *date=RKFinishedBuildDate(builds,child.lastPathComponent);
+        if(date)dates[child.lastPathComponent]=date;
+    }
+    NSArray<NSString *> *sorted=[dates.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
+        NSComparisonResult order=[dates[b] compare:dates[a]];
+        return order==NSOrderedSame?[a compare:b options:NSLiteralSearch]:order;
+    }];
+    NSMutableArray<NSString *> *old=[NSMutableArray array];
+    for(NSUInteger i=keep;i<sorted.count;i++){
+        if(![sorted[i] isEqualToString:protectedName])[old addObject:sorted[i]];
+    }
+    return old;
+}
+BOOL RKDeleteFinishedBuildFolder(NSURL *builds, NSString *name) {
+    // Revalidate immediately before deleting; caller must also recheck retention
+    // eligibility while the serial builder is idle.
+    if(!RKFinishedBuildDate(builds,name))return NO;
+    NSURL *run=RKProjectChild(builds,name,YES);
+    return run&&[NSFileManager.defaultManager removeItemAtURL:run error:NULL];
+}
 NSString *RKSourceLanguage(NSString *source) {
     return @{@"c":@"c",@"cc":@"c++",@"cpp":@"c++",@"cxx":@"c++",@"m":@"objective-c",@"mm":@"objective-c++"}[source.pathExtension.lowercaseString];
 }

@@ -14,6 +14,53 @@ static void writeManifest(NSURL *root,NSDictionary *value){
     NSData *data=[NSJSONSerialization dataWithJSONObject:value options:0 error:NULL];
     check(data&&[data writeToURL:[root URLByAppendingPathComponent:@"recompkit.json"] options:NSDataWritingAtomic error:NULL],"write manifest");
 }
+static NSURL *buildFixture(NSURL *builds,NSString *name,NSString *status,NSTimeInterval time){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *run=[builds URLByAppendingPathComponent:name isDirectory:YES];
+    check([fm createDirectoryAtURL:run withIntermediateDirectories:YES attributes:nil error:NULL],"create build fixture");
+    NSURL *report=[run URLByAppendingPathComponent:@"report.json"];
+    if(status){
+        NSData *data=[NSJSONSerialization dataWithJSONObject:@{@"schema":@1,@"steps":@[],@"summary":@"fixture",@"status":status} options:0 error:NULL];
+        check([data writeToURL:report options:NSDataWritingAtomic error:NULL],"write build report");
+        check([fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:time]} ofItemAtPath:report.path error:NULL],"set report date");
+    }
+    return run;
+}
+static void testBuildRetention(NSURL *temp){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *builds=[temp URLByAppendingPathComponent:@"Builds" isDirectory:YES];
+    NSMutableArray<NSString *> *names=[NSMutableArray array];
+    NSArray *statuses=@[@"passed_project_build",@"failed",@"stopped",@"passed_build_suite",@"passed_project_build",@"running"];
+    for(NSUInteger i=0;i<statuses.count;i++){
+        NSString *name=[NSString stringWithFormat:@"00000000-0000-0000-0000-%012lu",(unsigned long)i];
+        [names addObject:name];
+        buildFixture(builds,name,statuses[i],100+i);
+    }
+    NSString *missing=NSUUID.UUID.UUIDString,*malformed=NSUUID.UUID.UUIDString,*linked=NSUUID.UUID.UUIDString,*reportLinked=NSUUID.UUID.UUIDString;
+    buildFixture(builds,missing,nil,0);
+    NSURL *bad=buildFixture(builds,malformed,nil,0);
+    writeText([bad URLByAppendingPathComponent:@"report.json"],@"{");
+    NSURL *manual=buildFixture(builds,@"manual-not-a-uuid",@"passed_project_build",1);
+    NSURL *outside=buildFixture(temp,NSUUID.UUID.UUIDString,@"passed_project_build",1);
+    check([fm createSymbolicLinkAtURL:[builds URLByAppendingPathComponent:linked] withDestinationURL:outside error:NULL],"link run");
+    NSURL *linkedReportRun=buildFixture(builds,reportLinked,nil,0);
+    check([fm createSymbolicLinkAtURL:[linkedReportRun URLByAppendingPathComponent:@"report.json"] withDestinationURL:[outside URLByAppendingPathComponent:@"report.json"] error:NULL],"link report");
+    check([RKOldBuildFolders(builds,3,nil) isEqual:@[names[1],names[0]]],"retain latest three finished runs");
+    check([RKOldBuildFolders(builds,3,names[0]) isEqual:@[names[1]]],"retain protected older run");
+    check([RKOldBuildFolders(builds,99,nil) count]==0,"no excess builds");
+    for(NSString *name in @[names[5],missing,malformed,linked,reportLinked,manual.lastPathComponent,@"../outside"]){
+        check(!RKDeleteFinishedBuildFolder(builds,name),"refuse non-finished or unrelated folder");
+    }
+    NSURL *rootLink=[temp URLByAppendingPathComponent:@"linked-builds"];
+    check([fm createSymbolicLinkAtURL:rootLink withDestinationURL:builds error:NULL],"link builds root");
+    check([RKOldBuildFolders(rootLink,0,nil) count]==0&&!RKDeleteFinishedBuildFolder(rootLink,names[0]),"reject linked root");
+    check(RKDeleteFinishedBuildFolder(builds,names[1]),"delete selected terminal run");
+    check(![fm fileExistsAtPath:[builds URLByAppendingPathComponent:names[1]].path],"terminal folder removed");
+    for(NSString *name in @[names[0],names[2],names[3],names[4],names[5],missing,malformed,linked,reportLinked,manual.lastPathComponent]){
+        check([fm fileExistsAtPath:[builds URLByAppendingPathComponent:name].path],"retained folder survives");
+    }
+    check([fm fileExistsAtPath:outside.path],"external target survives");
+}
 int main(void){
     @autoreleasepool {
         NSFileManager *fm=NSFileManager.defaultManager;
@@ -22,6 +69,7 @@ int main(void){
         NSURL *cache=[temp URLByAppendingPathComponent:@"cache" isDirectory:YES];
         check([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL],"create project");
         @try {
+            testBuildRetention(temp);
             NSURL *source=[root URLByAppendingPathComponent:@"a.c"];
             writeText(source,@"int x=1;");
             NSMutableDictionary *d=[@{@"schema":@1,@"name":@"Example",@"bundle_id":@"dev.example.app",@"sources":@[@"a.c"]} mutableCopy];
