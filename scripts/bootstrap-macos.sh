@@ -51,7 +51,7 @@ export RK_CC="$(xcrun --find clang)" RK_LINKER="$(xcrun --find ld)"
 "$ROOT/scripts/package-linux.sh" "$SDK" "$UP"
 # Verify generated architecture and archive on macOS. This is not a device launch.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-unzip -q "$ROOT/dist/RecompKit-0.5.0-build7-bootstrap.ipa" -d "$TMP"
+unzip -q "$ROOT/dist/RecompKit-0.6.0-build8-bootstrap.ipa" -d "$TMP"
 file "$TMP/Payload/RecompKit.app/RecompKit"
 xcrun vtool -show-build "$TMP/Payload/RecompKit.app/RecompKit"
 codesign --verify --strict "$TMP/Payload/RecompKit.app/RecompKit" || echo "Host ad-hoc check failed: re-sign with the normal installer and inspect the log."
