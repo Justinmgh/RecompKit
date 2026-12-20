@@ -60,6 +60,19 @@ class FrameworkTests(unittest.TestCase):
         self.assertNotEqual(self.check(d)[0],0)
         d=self.framework('Lnk');(d/'Info.plist').unlink();(d/'Info.plist').symlink_to(d/'Lnk')
         self.assertNotEqual(self.check(d)[0],0)
+    def test_short_final_load_command(self):
+        for kind in (0x0d,0x0c,0x80000018,0x8000001f,0x20,0x23):
+            with self.subTest(kind=kind):
+                cmds=struct.pack('<6I',0x32,24,2,0x100000,0x120000,0)+struct.pack('<2I',kind,8)
+                self.assertNotEqual(self.check(self.framework(data=image(cmds,2)))[0],0)
+    def test_non_ascii_dependency_rejected(self):
+        self.assertNotEqual(self.check(self.framework(data=build(deps=['/usr/lib/é'])))[0],0)
+    def test_lazy_dependency_collected(self):
+        cmds=struct.pack('<6I',0x32,24,2,0x100000,0x120000,0)+dylib_cmd(0xd,'@rpath/Foo.framework/Foo')+dylib_cmd(0x20,'@rpath/Bar.framework/Bar')
+        rc,i=self.check(self.framework(data=image(cmds,3)))
+        self.assertEqual(rc,0)
+        self.assertEqual(i.dep_count,1)
+        self.assertEqual(i.deps[0].value,b'@rpath/Bar.framework/Bar')
     def test_dependency_policy(self):
         stems=(ctypes.c_char_p*2)(b'Foo',b'Bar')
         ok=lambda s:self.dep(s.encode(),stems,2)
