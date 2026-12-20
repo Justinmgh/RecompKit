@@ -4,16 +4,29 @@ import argparse
 import json
 from pathlib import Path
 
+MAX_RECORD_BYTES=64*1024
+MAX_RECORDS=1_000_000
+
+def reject_constant(value):
+    raise ValueError(f'non-finite number in journal: {value}')
+
 def read_journal(path):
     steps=[]
     counters={}
     incomplete=False
     with Path(path).open('rb') as f:
-        for line in f:
+        for count,line in enumerate(iter(lambda: f.readline(MAX_RECORD_BYTES+1),b'')):
+            if len(line)>MAX_RECORD_BYTES:
+                raise ValueError('journal record too long')
+            if count>=MAX_RECORDS:
+                raise ValueError('too many journal records')
             if not line.endswith(b'\n'):
                 incomplete=True
                 break
-            record=json.loads(line)
+            try:
+                record=json.loads(line,parse_constant=reject_constant)
+            except RecursionError:
+                raise ValueError('journal record nested too deeply') from None
             if not isinstance(record,dict):
                 raise ValueError('invalid journal record')
             event,index,step=record.get('event'),record.get('step_index'),record.get('step')

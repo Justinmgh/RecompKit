@@ -29,3 +29,18 @@ class JournalTests(unittest.TestCase):
         r=self.read(data)
         self.assertEqual(r['completed_stages'],2054)
         self.assertFalse(r['discarded_partial_tail'])
+
+class JournalRobustnessTests(JournalTests):
+    test_completed_and_interrupted=test_torn_tail=test_invalid_sequence=test_full_journal=None
+    def test_hostile_records_are_rejected_cleanly(self):
+        good=record('start',0,'running')
+        for raw in (b'['*100000+b'\n',b'x'*(70*1024)+b'\n',b'x'*(70*1024),
+                    good.replace(b'"cache_hits": 0',b'"cache_hits": NaN').replace(b'"cache_hits":0',b'"cache_hits":NaN'),
+                    b'\n',b'\xff\xfe\n'):
+            with self.subTest(length=len(raw)),self.assertRaises(ValueError):self.read(raw)
+    def test_cli_exit_code_on_hostile_input(self):
+        import subprocess,sys
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)/'s';p.write_bytes(b'['*100000+b'\n')
+            r=subprocess.run([sys.executable,str(ROOT/'scripts/read-build-journal.py'),str(p)],capture_output=True)
+        self.assertEqual(r.returncode,2);self.assertNotIn(b'Traceback',r.stderr)
