@@ -111,7 +111,9 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                 return invoke(preArgs,NO);
             });
             if(rc)break;
+            NSTimeInterval hashStart=NSProcessInfo.processInfo.systemUptime;
             NSString *preHash=RKFileSHA256(pre);
+            report[@"preprocessed_hash_seconds"]=@([report[@"preprocessed_hash_seconds"] doubleValue]+NSProcessInfo.processInfo.systemUptime-hashStart);
             if(!preHash){compileFailure=@"Cannot hash preprocessed input.";break;}
             // Compile the actual bytes that were hashed, not a second read of mutable headers.
             // Cache key includes compiler binary, SDK identity, language and all relevant args.
