@@ -13,6 +13,12 @@ Priority is a complete, repeatable native iPadOS build pipeline on the target iP
 - Prioritize only blocking gaps: supported compiler flags/standards, dependency archive generation, ordered link arguments, framework/resource packaging, source limits and SDK symbol compatibility. Keep raw shell commands disabled.
 - Build dependency archives locally once, then compile/link/package the representative app on iPad. Validate its signed launch; edit one source, rebuild, and verify cache reuse. Repeat from a cold project and after interruption. Record whether external configuration or signing is still needed.
 
+### Next batched delivery (Build 10 candidate)
+- Inventory actual compile commands, source groups, SDK flags, generated headers and ordered dependencies, using the read-only converter `--audit` to collect command blockers before writing a manifest. Review link and packaging requirements separately. Do not enable generic flags or silently drop settings to force conversion.
+- Prepare an original/authorized application with at least two dependency archives, C/C++/Objective-C++ and real resources. Implement only proven blocking gaps, with bounded declared inputs and path validation. Export reusable dependencies rather than rebuilding the compiler. Keep manifest v1/v2 fixtures compatible.
+- Combine dependent code and tests into one integration checkpoint. Run all host checks and one standalone Apple preflight before at most one manual bootstrap; use the existing device IPA for tests that do not need new code. Do not merge until the corresponding acceptance criteria pass.
+- Device acceptance in one session: clean build, signed launch, single-source change, cache hit delta, unchanged rebuild, interruption/restart, offline build with preloaded SDK/inputs. Record exact outstanding configuration/signing dependencies. Prioritize correctness over parallel compilation and preprocessor skipping.
+
 ## Gate C — repeatable configuration and dependency builds
 - Remove any recurring dependence on host-generated files/manifest conversion by adding narrowly scoped declarative configuration/import mechanisms and reusable dependency metadata. Keep deterministic inputs; support project imports/exports and external storage as needed, but test disconnects and safety.
 - Verify representative cold and incremental builds with networking disabled when all inputs/SDK/toolchain are already local. Signing and installation may still require an authorized signer or separate workflow.
