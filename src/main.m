@@ -2,6 +2,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "ioscc.h"
 #include "rk_zip.h"
+#include "rk_resources.h"
 #include "rk_macho.h"
 #include "rk_archive.h"
 #include "rk_archive_write.h"

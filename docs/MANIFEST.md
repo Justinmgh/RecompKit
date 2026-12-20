@@ -61,3 +61,14 @@ The cache lives in private Application Support, not the SDK or project folders. 
 4. In Files edit Projects/Example/factor.h: replace 7 with 8. Build again. Expected 3 hits / 1 miss and signed app displays 96. Restore 7 if desired.
 5. Interrupt a cold build after at least one reported cache write, then reopen and rebuild the same unchanged project. Completed entries should be reused; do not assume mid-invocation resume.
 6. Export reports/logs for each run. On 2026-12-19 the cold build, unchanged rebuild and header-edit tests succeeded for Example; the tester confirmed the final 96. Forced-interruption recovery remains pending. See VALIDATION.md for timings and scope.
+
+## Resources (schema 2, integration branch)
+`"resources": ["Assets", "config.json"]` (app, schema 2 only, ≤64 entries) copies project-relative files or directories into the `.app` root, preserving their relative paths (`Assets/x.png` → `Payload/App.app/Assets/x.png`). Enforced by `src/rk_resources.c`: no symlinks (including parent components), regular files only, safe names (no control chars, backslash, `.`/`..`), ≤4096 files, ≤256 MiB, depth ≤16, case-insensitive duplicate rejection, `.DS_Store` skipped, and the reserved top-level names `Info.plist`, the executable, `_CodeSignature`, `embedded.mobileprovision`, `SC_Info`. Output is sorted, so IPAs stay deterministic. The report gets `resource_files` and `resource_bytes`. Resources do not enter object cache keys (they are not compiled).
+
+Not supported yet: compiling resources (storyboards, asset catalogs, `.metal`), embedded dynamic frameworks (need re-signing) and generating sources/headers during the build. Generated headers or sources must already exist in the project folder (e.g. exported from the original build tree) and be listed in `sources`/`include_dirs`; the compile-database converter accepts them if they live under the project root.
+
+## External static libraries and complete-app checklist
+Prebuilt third-party `.a` files go in `static_libraries` (indexed ARM64 iOS archives, validated); sources of dependencies are built with `library_targets` (schema 2 for per-target flags). Before the first representative build run `manifest-from-compdb.py --audit`, then build, then `scripts/verify-build.py`.
+
+## Reusing prebuilt LLVM (proposal, not implemented)
+The expensive part of a RecompKit self-build is `llvm-ios-build/lib/*.a` + `libioscc.a`, keyed by `ios-compiler-pin.txt`, LLVM revision, Xcode/SDK version and the adapter patches. Proposal: publish these as a manual-only workflow artifact/release asset named by the SHA-256 of those inputs; `package-linux.sh` would restore it and verify a manifest of per-file SHA-256 before linking, and fall back to the full bootstrap on any mismatch. Needs maintainer decision (storage, release policy), so it is documented only.

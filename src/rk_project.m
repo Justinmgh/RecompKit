@@ -128,7 +128,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
@@ -202,8 +202,19 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         if(!Relative(library)||![[[library pathExtension] lowercaseString] isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing static library: %@",library]);
     }
+    NSArray *resources=d[@"resources"]?:@[];
+    if(d[@"resources"]&&(!v2||archive))return Reject(diagnostic,@"resources require an app manifest with schema 2.");
+    if(![resources isKindOfClass:NSArray.class]||resources.count>64)
+        return Reject(diagnostic,@"resources must list up to 64 relative files or directories.");
+    NSMutableSet *resourceSeen=[NSMutableSet set];
+    for(id item in resources){
+        if(!Relative(item)||[resourceSeen containsObject:[item lowercaseString]]||
+           !(RKProjectChild(root,item,NO)||RKProjectChild(root,item,YES)))
+            return Reject(diagnostic,[NSString stringWithFormat:@"Invalid, linked, missing or duplicate resource: %@",item]);
+        [resourceSeen addObject:[item lowercaseString]];
+    }
     return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];
