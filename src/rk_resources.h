@@ -8,7 +8,7 @@ extern "C" {
 #define RK_RESOURCE_MAX_BYTES (256ull*1024*1024)
 typedef struct { char *name; char *path; } rk_resource;
 // Expands project-relative files/directories into app-bundle entries (name = project-relative
-// path). Rejects symlinks, non-regular files, unsafe names, reserved top-level names
+// path). Rejects symlinks, non-regular files, unsafe/non-ASCII names, reserved top-level names
 // (case-insensitive), duplicates and over-limit inputs. Output is sorted by name.
 // Returns 0 on success; on failure nothing is allocated.
 int rk_resources_collect(const char *root, const char *const *relative, size_t count,
