@@ -16,6 +16,11 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+
+// The only cross-thread control; never interrupt Clang or LLD mid-invocation.
+static atomic_bool RKStopRequested;
 
 static int invoke(NSArray<NSString *> *args, BOOL link) {
     size_t n=args.count;
@@ -52,20 +57,27 @@ static int RKCachePolicyTest(NSURL *root,NSMutableDictionary *report){
         if(!a||!b||!c||!RKStoreObjectEvictingWithBudget(cache,a,object,8)||!RKStoreObjectEvictingWithBudget(cache,b,object,8))return 10;
         if(![fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:10]} ofItemAtPath:[cache URLByAppendingPathComponent:a].path error:NULL]||
            ![fm setAttributes:@{NSFileModificationDate:[NSDate dateWithTimeIntervalSince1970:20]} ofItemAtPath:[cache URLByAppendingPathComponent:b].path error:NULL])return 10;
-        if(!RKRestoreObject(cache,a,[scratch URLByAppendingPathComponent:@"touch.o"])||
-           !RKStoreObjectEvictingWithBudget(cache,c,object,8))return 10;
-        if(RKRestoreObject(cache,b,[scratch URLByAppendingPathComponent:@"evicted.o"])||
-           !RKRestoreObject(cache,a,[scratch URLByAppendingPathComponent:@"retained.o"])||
-           [RKObjectCacheStats(cache)[@"bytes"] unsignedLongLongValue]!=8)return 10;
+        RKObjectCacheSession *session=[RKObjectCacheSession openCache:cache budget:8 evict:YES recoverPending:YES removed:NULL];
+        if(![session restoreKey:a to:[scratch URLByAppendingPathComponent:@"touch.o"]]||
+           ![session storeKey:c object:object])return 10;
+        if([session restoreKey:b to:[scratch URLByAppendingPathComponent:@"evicted.o"]]||
+           ![session restoreKey:a to:[scratch URLByAppendingPathComponent:@"retained.o"]])return 10;
+        NSDictionary *indexed=[session stats],*disk=RKObjectCacheStats(cache);
+        if([indexed[@"directory_scans"] unsignedIntegerValue]!=1||[indexed[@"evictions"] unsignedIntegerValue]!=1||
+           [indexed[@"bytes"] unsignedLongLongValue]!=8||![indexed[@"bytes"] isEqual:disk[@"bytes"]]||
+           ![indexed[@"entries"] isEqual:disk[@"entries"]])return 10;
         if(!RKClearObjectCache(cache))return 10;
         NSDictionary *cleared=RKObjectCacheStats(cache);
         if(![cleared[@"available"] boolValue]||[cleared[@"entries"] unsignedIntegerValue]||
            ![fm fileExistsAtPath:object.path])return 10;
-        report[@"cache_policy_test"]=@{@"budget_bytes":@8,@"evicted_untouched":@YES,@"kept_recent_hit":@YES,@"clear_passed":@YES,@"production_cache_unchanged":@YES};
+        report[@"cache_policy_test"]=@{@"budget_bytes":@8,@"evicted_untouched":@YES,@"kept_recent_hit":@YES,@"clear_passed":@YES,@"production_cache_unchanged":@YES,@"index_directory_scans":@1,@"index_matches_disk":@YES};
         return 0;
     } @finally {[fm removeItemAtURL:scratch error:NULL];}
 }
 static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^work)(void)){
+    if(atomic_load(&RKStopRequested)){
+        report[@"stop_reason"]=@"user_requested";saveReport(report,url);return 125;
+    }
     NSMutableArray *steps=report[@"steps"];
     NSMutableDictionary *step=[@{@"name":name,@"status":@"running"} mutableCopy];
     [steps addObject:step];if(!saveReport(report,url))return 126;
@@ -84,12 +96,13 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 #include "rk_project_build.h"
 @interface RKController : UIViewController <UIDocumentPickerDelegate>
-@property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*projectButton,*exportButton,*diagnosticsButton;
+@property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*projectButton,*exportButton,*diagnosticsButton,*stopButton;
 @property(nonatomic,strong) UITextView *log;
 @property(nonatomic,strong) UILabel *statusLabel;
 @property(nonatomic,strong) NSURL *selectedSDK,*ipa,*lastReport,*lastLog,*projectRoot;
 @property(nonatomic,strong) NSString *sdkVersion;
 @property(nonatomic) BOOL busy,sdkIsLocal;
+@property(nonatomic) NSUInteger checkpointLimit;
 @end
 @implementation RKController
 - (UIButton *)button:(NSString *)title action:(SEL)action {
@@ -110,11 +123,12 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stageChanged:) name:@"RKBuildStage" object:nil];
     self.buildButton=[self button:@"Run compiler self-test" action:@selector(start)];
     self.exportButton=[self button:@"Export build output" action:@selector(exportIPA)];
+    self.stopButton=[self button:@"Stop after current stage" action:@selector(requestStop)];self.stopButton.hidden=YES;
     self.diagnosticsButton=[self button:@"Export diagnostics" action:@selector(exportDiagnostics)];
     self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
     self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
     self.log.text=@"Copy your personally authorized iPhoneOS SDK folder to Files > On My iPad > RecompKit > SDK. Then tap Load SDK from RecompKit folder. The SDK is used in place, without another copy. You can also try Browse SDK folder. Place your source project in RecompKit > Projects > <name> with recompkit.json. Open Projects to choose a project or a bundled example. The compiler does not need JIT.\n";
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.projectButton,self.buildButton,self.exportButton,self.diagnosticsButton,self.statusLabel,self.log]];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.projectButton,self.buildButton,self.stopButton,self.exportButton,self.diagnosticsButton,self.statusLabel,self.log]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
@@ -179,7 +193,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)stageChanged:(NSNotification *)note {
     NSString *name=note.userInfo[@"name"];
-    dispatch_async(dispatch_get_main_queue(),^{if(self.busy)self.statusLabel.text=name;});
+    dispatch_async(dispatch_get_main_queue(),^{if(self.busy&&!atomic_load(&RKStopRequested))self.statusLabel.text=name;});
 }
 - (void)showCache {
     if(self.busy)return;
@@ -207,6 +221,14 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         RKController *controller=weakSelf;
         if(!controller||controller.busy)return;
         [controller.navigationController popViewControllerAnimated:YES];
+        controller.checkpointLimit=0;
+        [controller startNamedProject:folder];
+    };
+    list.onCheckpoint=^(NSString *folder){
+        RKController *controller=weakSelf;
+        if(!controller||controller.busy)return;
+        [controller.navigationController popViewControllerAnimated:YES];
+        controller.checkpointLimit=12;
         [controller startNamedProject:folder];
     };
     [self.navigationController pushViewController:list animated:YES];
@@ -222,14 +244,20 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)start {
     if(self.busy||!self.selectedSDK)return;
-    self.projectRoot=nil;
+    self.projectRoot=nil;self.checkpointLimit=0;
     [self startBuild];
 }
 - (void)startBuild {
     if(self.busy||!self.selectedSDK)return;
+    atomic_store(&RKStopRequested,false);self.stopButton.hidden=NO;self.stopButton.enabled=YES;
     self.busy=YES;self.navigationItem.rightBarButtonItem.enabled=NO;self.statusLabel.text=@"Starting build…";self.selectButton.enabled=NO;self.localSDKButton.enabled=NO;self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;self.ipa=nil;self.lastReport=nil;self.lastLog=nil;
     [self append:@"Starting sequential compiler on a dedicated 16 MiB stack…"];
     NSThread *t=[[NSThread alloc] initWithTarget:self selector:@selector(runBuild) object:nil];t.stackSize=16*1024*1024;[t start];
+}
+- (void)requestStop {
+    if(!self.busy)return;
+    atomic_store(&RKStopRequested,true);
+    self.stopButton.enabled=NO;self.statusLabel.text=@"Stopping after current stage…";
 }
 - (void)runBuild {
  @autoreleasepool {
@@ -245,6 +273,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
        @"compiler":([NSString stringWithUTF8String:ioscc_version()?:"unknown"]?:@"unknown"),@"os":pi.operatingSystemVersionString,@"physical_memory_bytes":@(pi.physicalMemory),
        @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",
        @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
+    if(self.checkpointLimit)report[@"checkpoint_limit"]=@(self.checkpointLimit);
     NSTimeInterval started=pi.systemUptime;
     NSDictionary *processStart=RKSampleProcess();report[@"process_start"]=processStart;RKRecordMemorySample(report,processStart);
     NSNumber *diskStart=RKFreeDisk(NSHomeDirectory());if(diskStart)report[@"disk_free_start_bytes"]=diskStart;
@@ -331,6 +360,21 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
       }
     } @catch(NSException *ex){result=ex.reason?:@"Unexpected error";}
     report[@"seconds"]=@(pi.systemUptime-started);report[@"thermal_end"]=@(pi.thermalState);
+    NSMutableDictionary *phaseSeconds=[NSMutableDictionary dictionary];
+    NSTimeInterval measured=0;
+    for(NSDictionary *step in report[@"steps"]){
+        NSString *name=step[@"name"],*phase=@"other";
+        if([name hasPrefix:@"Preprocess:"])phase=@"preprocess";
+        else if([name hasPrefix:@"Object:"]||([name containsString:@"compile"]&&[name hasPrefix:@"Cold"])||[name hasPrefix:@"Incremental demo:"])phase=@"object";
+        else if([name hasPrefix:@"Create "]||[name isEqual:@"Publish static library"])phase=@"archive";
+        else if([name containsString:@"link"]||[name hasPrefix:@"Link "])phase=@"link";
+        else if([name hasPrefix:@"Package "])phase=@"package";
+        double seconds=[step[@"seconds"] doubleValue];measured+=seconds;
+        phaseSeconds[phase]=@([phaseSeconds[phase] doubleValue]+seconds);
+    }
+    report[@"phase_seconds"]=phaseSeconds;
+    report[@"outside_stage_seconds"]=@(MAX(0.0,[report[@"seconds"] doubleValue]-measured));
+
     NSDictionary *processEnd=RKSampleProcess();report[@"process_end"]=processEnd;RKRecordMemorySample(report,processEnd);
     NSNumber *cpu=RKCPUSeconds(processStart,processEnd);if(cpu)report[@"cpu_seconds"]=cpu;
     NSNumber *diskEnd=RKFreeDisk(NSHomeDirectory());if(diskEnd)report[@"disk_free_end_bytes"]=diskEnd;
@@ -338,13 +382,16 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         report[@"output_bytes"]=outputSize;report[[ipa.pathExtension isEqualToString:@"a"]?@"archive_bytes":@"ipa_bytes"]=outputSize;
     }}
     if(ipa)report[@"output_filename"]=ipa.lastPathComponent;
-    report[@"status"]=ipa?(self.projectRoot?@"passed_project_build":@"passed_build_suite"):@"failed";report[@"summary"]=result?:@"Build failed";
+    BOOL stopped=!ipa&&report[@"stop_reason"]!=nil;
+    if(stopped)result=@"Build stopped safely. Rerun the same project normally to reuse verified cached objects.";
+    report[@"status"]=ipa?(self.projectRoot?@"passed_project_build":@"passed_build_suite"):(stopped?@"stopped":@"failed");
+    report[@"summary"]=result?:@"Build failed";
     if(!saveReport(report,reportURL)){ipa=nil;result=@"Unable to persist final report.";}
     fflush(stderr);if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}if(fd>=0)close(fd);
     if(scoped)[sdk stopAccessingSecurityScopedResource];
     NSString *diagnostics=[NSString stringWithContentsOfURL:logURL encoding:NSUTF8StringEncoding error:nil]?:@"";
     if(diagnostics.length>12000)diagnostics=[diagnostics substringFromIndex:diagnostics.length-12000];
-    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":@"Build failed.";self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;[self.exportButton setTitle:([ipa.pathExtension isEqualToString:@"a"]?@"Export static library (.a)":@"Export IPA") forState:UIControlStateNormal];self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
+    dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.checkpointLimit=0;self.stopButton.hidden=YES;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":(stopped?@"Build stopped.":@"Build failed.");self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;[self.exportButton setTitle:([ipa.pathExtension isEqualToString:@"a"]?@"Export static library (.a)":@"Export IPA") forState:UIControlStateNormal];self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
  }
 }
 - (void)exportDiagnostics {
