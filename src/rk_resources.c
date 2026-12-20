@@ -1,17 +1,18 @@
 #define _DEFAULT_SOURCE
 #include "rk_resources.h"
 #include <dirent.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 
-typedef struct { rk_resource *items; size_t count, cap; unsigned long long bytes; } list;
+typedef struct { rk_resource *items; size_t count, cap, visited; unsigned long long bytes; } list;
 
 static int safe_component(const char *s, size_t n) {
     if (!n || n > 255 || (n == 1 && s[0] == '.') || (n == 2 && s[0] == '.' && s[1] == '.')) return 0;
-    for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 32 || s[i] == 127 || s[i] == '\\' || s[i] == '/') return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)s[i] < 32 || (unsigned char)s[i] >= 127 || s[i] == ':' || s[i] == '\\' || s[i] == '/') return 0;
     return 1;
 }
 static int safe_relative(const char *rel) {
@@ -50,7 +51,7 @@ static int add(list *l, const char *name, const char *path, off_t size) {
 }
 static int walk(list *l, const char *name, const char *path, int depth) {
     struct stat st;
-    if (depth > 16 || lstat(path, &st)) return 1;
+    if (depth > 16 || ++l->visited > 8192 || !safe_relative(name) || lstat(path, &st)) return 1;
     if (S_ISREG(st.st_mode)) {
         const char *base = strrchr(name, '/');
         base = base ? base + 1 : name;
@@ -61,7 +62,9 @@ static int walk(list *l, const char *name, const char *path, int depth) {
     if (!d) return 1;
     int rc = 0;
     struct dirent *e;
-    while (!rc && (e = readdir(d))) {
+    while (!rc) {
+        errno = 0; e = readdir(d);
+        if (!e) { if (errno) rc = 1; break; }
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (!safe_component(e->d_name, strlen(e->d_name))) { rc = 1; break; }
         char *cn = join(name, e->d_name), *cp = join(path, e->d_name);
@@ -81,8 +84,11 @@ void rk_resources_free(rk_resource *items, size_t count) {
 int rk_resources_collect(const char *root, const char *const *relative, size_t count,
                          const char *const *reserved, size_t reserved_count,
                          rk_resource **out, size_t *out_count, unsigned long long *bytes) {
-    if (!root || !out || !out_count || (count && !relative) || count > 64) return 1;
+    if (!out || !out_count) return 1;
     *out = NULL; *out_count = 0; if (bytes) *bytes = 0;
+    struct stat root_stat;
+    if (!root || (count && !relative) || count > 64 || (reserved_count && !reserved) ||
+        lstat(root, &root_stat) || !S_ISDIR(root_stat.st_mode)) return 1;
     list l = {0};
     int rc = 0;
     for (size_t i = 0; i < count && !rc; i++) {
@@ -91,15 +97,16 @@ int rk_resources_collect(const char *root, const char *const *relative, size_t c
         char *prefix = strdup(root);
         char *copy = strdup(relative[i]);
         if (!prefix || !copy) { free(prefix); free(copy); rc = 1; break; }
-        char *cursor = copy;
+        char *cursor = copy; int depth = -1;
         for (char *part = strsep(&cursor, "/"); part && !rc; part = strsep(&cursor, "/")) {
+            if (++depth > 16) { rc = 1; break; }
             char *next = join(prefix, part);
             struct stat st;
             if (!next || lstat(next, &st) || S_ISLNK(st.st_mode) || (cursor && !S_ISDIR(st.st_mode))) rc = 1;
             free(prefix); prefix = next;
         }
         free(copy);
-        if (!rc) rc = walk(&l, relative[i], prefix, 0);
+        if (!rc) rc = walk(&l, relative[i], prefix, depth);
         free(prefix);
     }
     for (size_t i = 0; !rc && i < l.count; i++) {
@@ -108,10 +115,19 @@ int rk_resources_collect(const char *root, const char *const *relative, size_t c
             if (strlen(reserved[r]) == n && !strncasecmp(l.items[i].name, reserved[r], n)) rc = 1;
     }
     if (!rc) {
-        qsort(l.items, l.count, sizeof *l.items, by_name);
-        // Case-insensitive duplicate check, because the device volume is case-insensitive.
-        for (size_t i = 1; i < l.count && !rc; i++)
-            if (!strcasecmp(l.items[i - 1].name, l.items[i].name)) rc = 1;
+        // Compare file and directory components case-insensitively. A case-sensitive
+        // sort alone misses collisions separated by other filenames.
+        for (size_t i = 0; i < l.count && !rc; i++)
+            for (size_t j = 0; j < i && !rc; j++) {
+                const char *a = l.items[i].name, *b = l.items[j].name;
+                while (1) {
+                    size_t na = strcspn(a, "/"), nb = strcspn(b, "/");
+                    if (na != nb || strncasecmp(a, b, na)) break;
+                    if (memcmp(a, b, na) || !a[na] || !b[nb]) { rc = 1; break; }
+                    a += na + 1; b += nb + 1;
+                }
+            }
+        if (!rc && l.count > 1) qsort(l.items, l.count, sizeof *l.items, by_name);
     }
     if (rc) { rk_resources_free(l.items, l.count); return rc; }
     *out = l.items; *out_count = l.count; if (bytes) *bytes = l.bytes;
