@@ -91,3 +91,18 @@ To inspect the identity without building, run `bash scripts/bootstrap-macos.sh -
 This reduces cloud rebuilds but does not yet export compiler libraries for a
 self-hosted RecompKit build on iPad. Codemagic can reuse local build storage if
 retained, but remote cache reuse there is not configured.
+
+## `embedded_frameworks` (schema 2, apps only)
+
+Up to 16 project-relative `<Name>.framework` directories (flat iOS layout, no symlinks). Each is validated at load and again before linking: thin arm64 `MH_DYLIB`, platform iOS, `minos` 1–16.0, install name exactly `@rpath/<Name>.framework/<Name>`, `Info.plist` with `CFBundleExecutable=<Name>` and `CFBundlePackageType=FMWK`, and dependencies limited to `/usr/lib`, `/System/Library` or another embedded framework. The app links the binary directly with `-rpath @executable_path/Frameworks`; files are packaged under `Payload/<App>.app/Frameworks/`. `Frameworks` is a reserved top-level bundle name. Schema 1 rejects the key.
+
+**Signing:** frameworks are packaged unmodified (external signature preserved if present). The IPA is unsigned/ad-hoc; the installer (e.g. sideloading tool) must re-sign the app and every embedded framework with the same identity. Not verified on a device.
+
+## Build 10 status (host-tested only unless noted)
+
+| Area | State |
+|---|---|
+| Resources, embedded frameworks (validator) | Implemented; validator host-tested (Linux); Foundation loader/link/package paths **not run** (need macOS preflight) |
+| Prebuilt LLVM cache | Verified/staged with exact identity; old quarantines pruned; **not validated on macOS**. Cache keys are immutable: bump `rk-prebuilt-v1` to replace a bad entry; mind the 10 GB Actions cache limit |
+| Converter | `@response` files (one level, in-root, ≤1 MiB, ≤4096 args) expanded; nested/outside/oversized rejected |
+| Self-hosting | **Not yet possible**: needs `libioscc.a` + LLVM libs + headers (exported by the prebuilt cache), a schema 2 manifest listing `src/*.m|c`, and ld64.lld dylib/rpath behaviour verified on device |

@@ -61,6 +61,58 @@ static void testBuildRetentionEdges(NSURL *temp){
     }
     (void)fm;
 }
+static NSData *dylibFixture(NSString *install,NSString *dependency,uint32_t platform){
+    // Minimal thin arm64 MH_DYLIB: LC_BUILD_VERSION + LC_ID_DYLIB + one LC_LOAD_DYLIB.
+    NSMutableData *cmds=[NSMutableData data];
+    uint32_t build[6]={0x32,24,platform,0x100000,0x120000,0};[cmds appendBytes:build length:sizeof build];
+    for(NSUInteger i=0;i<2;i++){
+        NSString *name=i?dependency:install;
+        NSMutableData *raw=[[name dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        [raw appendBytes:"\0" length:1];while((24+raw.length)%8)[raw appendBytes:"\0" length:1];
+        uint32_t head[6]={i?0xc:0xd,(uint32_t)(24+raw.length),24,0,0x10000,0x10000};
+        [cmds appendBytes:head length:sizeof head];[cmds appendData:raw];
+    }
+    uint32_t mach[8]={0xfeedfacf,0x0100000c,0,6,3,(uint32_t)cmds.length,0,0};
+    NSMutableData *file=[NSMutableData dataWithBytes:mach length:sizeof mach];
+    [file appendData:cmds];[file increaseLengthBy:64];
+    return file;
+}
+static void writeFramework(NSURL *root,NSString *relative,NSString *stem,NSData *binary,NSString *execName){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *dir=[root URLByAppendingPathComponent:relative isDirectory:YES];
+    check([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:NULL],"create framework");
+    check([binary writeToURL:[dir URLByAppendingPathComponent:stem] atomically:YES],"write framework binary");
+    NSData *plist=[NSPropertyListSerialization dataWithPropertyList:@{@"CFBundleExecutable":execName,@"CFBundlePackageType":@"FMWK"} format:NSPropertyListXMLFormat_v1_0 options:0 error:NULL];
+    check([plist writeToURL:[dir URLByAppendingPathComponent:@"Info.plist"] atomically:YES],"write framework plist");
+}
+static void testEmbeddedFrameworks(NSURL *root){
+    NSFileManager *fm=NSFileManager.defaultManager;NSString *why=nil;
+    writeText([root URLByAppendingPathComponent:@"a.c"],@"int x=1;");
+    NSMutableDictionary *d=[@{@"schema":@2,@"name":@"Example",@"bundle_id":@"dev.example.app",@"sources":@[@"a.c"],@"embedded_frameworks":@[@"Vendor/Foo.framework"]} mutableCopy];
+    NSString *sys=@"/usr/lib/libSystem.B.dylib";
+    writeFramework(root,@"Vendor/Foo.framework",@"Foo",dylibFixture(@"@rpath/Foo.framework/Foo",sys,2),@"Foo");
+    writeManifest(root,d);
+    NSDictionary *ok=RKLoadProjectManifest(root,&why);
+    check(ok&&[ok[@"embedded_frameworks"] count]==1,"valid embedded framework");
+    NSDictionary *details=nil;
+    check(!RKValidateEmbeddedFrameworks(root,@[@"Vendor/Foo.framework"],&details)&&[details[@"Foo"][@"install_name"] isEqual:@"@rpath/Foo.framework/Foo"],"framework details");
+    d[@"schema"]=@1;writeManifest(root,d);check(!RKLoadProjectManifest(root,&why),"schema 1 rejects frameworks");d[@"schema"]=@2;
+    NSArray *cases=@[
+        @[@"@rpath/Other.framework/Other",@"/usr/lib/libSystem.B.dylib",@2,@"Foo",@"wrong install name"],
+        @[@"@rpath/Foo.framework/Foo",@"/usr/lib/libSystem.B.dylib",@7,@"Foo",@"wrong platform"],
+        @[@"@rpath/Foo.framework/Foo",@"@rpath/Missing.framework/Missing",@2,@"Foo",@"missing dependency framework"],
+        @[@"@rpath/Foo.framework/Foo",@"/opt/local/lib/libx.dylib",@2,@"Foo",@"absolute non-system dependency"],
+        @[@"@rpath/Foo.framework/Foo",@"/usr/lib/libSystem.B.dylib",@2,@"Wrong",@"plist executable mismatch"]];
+    for(NSArray *item in cases){
+        [fm removeItemAtURL:[root URLByAppendingPathComponent:@"Vendor"] error:NULL];
+        writeFramework(root,@"Vendor/Foo.framework",@"Foo",dylibFixture(item[0],item[1],[item[2] unsignedIntValue]),item[3]);
+        writeManifest(root,d);check(!RKLoadProjectManifest(root,&why)&&why.length,[item[4] UTF8String]);
+    }
+    for(id bad in @[@[@"Vendor/Foo.fw"],@[@"Vendor/Foo.framework",@"Other/Foo.framework"],@[@"../Foo.framework"],@"Vendor/Foo.framework"]){
+        d[@"embedded_frameworks"]=bad;writeManifest(root,d);check(!RKLoadProjectManifest(root,&why),"reject invalid framework list");
+    }
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@"Vendor"] error:NULL];
+}
 static void testBuildRetention(NSURL *temp){
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *builds=[temp URLByAppendingPathComponent:@"Builds" isDirectory:YES];
@@ -106,6 +158,7 @@ int main(void){
         @try {
             testBuildRetention(temp);
             testBuildRetentionEdges(temp);
+            testEmbeddedFrameworks(root);
             NSURL *source=[root URLByAppendingPathComponent:@"a.c"];
             writeText(source,@"int x=1;");
             NSMutableDictionary *d=[@{@"schema":@1,@"name":@"Example",@"bundle_id":@"dev.example.app",@"sources":@[@"a.c"]} mutableCopy];

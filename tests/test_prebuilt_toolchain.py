@@ -1,3 +1,4 @@
+import json
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -124,6 +125,22 @@ class PrebuiltTests(unittest.TestCase):
         quarantined = list(self.dest.parent.glob(".rk-invalid-*/toolchain/ioscc.h"))
         self.assertEqual(len(quarantined), 1)
         self.assertEqual(quarantined[0].read_text(), "bad")
+
+    def test_old_quarantines_pruned(self):
+        for text in ("bad1", "bad2", "bad3"):
+            (self.dest / "ioscc.h").write_text(text)
+            self.stage()
+        quarantined = list(self.dest.parent.glob(".rk-invalid-*"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual((quarantined[0] / "toolchain/ioscc.h").read_text(), "bad3")
+
+    def test_boolean_schema_rejected(self):
+        path = self.dest / cache.MANIFEST
+        data = json.loads(path.read_text())
+        data["schema"] = True
+        path.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            cache.verify(self.dest, KEY)
 
 
 if __name__ == "__main__":

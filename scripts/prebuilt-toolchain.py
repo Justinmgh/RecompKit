@@ -93,7 +93,7 @@ def verify(root, key):
     if manifest.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("Oversized toolchain manifest")
     data = json.loads(manifest.read_text())
-    if not isinstance(data, dict) or data.get("schema") != 1 or data.get("key") != key:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data.get("schema") != 1 or data.get("key") != key:
         raise ValueError("Toolchain identity mismatch")
     files = data.get("files")
     if not isinstance(files, dict):
@@ -124,11 +124,16 @@ def stage(source, root, key):
         (dest / MANIFEST).write_text(json.dumps(
             {"schema": 1, "key": key, "files": inventory}, sort_keys=True) + "\n")
         verify(dest, key)
+        quarantine = None
         if os.path.lexists(root):
-            # Preserve the old directory for inspection rather than deleting user data.
+            # Keep the most recent invalid directory for inspection.
             quarantine = Path(tempfile.mkdtemp(prefix=".rk-invalid-", dir=root.parent))
             root.rename(quarantine / "toolchain")
         dest.rename(root)
+        # Older quarantines are tool-created copies; prune so storage cannot grow unbounded.
+        for old in root.parent.glob(".rk-invalid-*"):
+            if old != quarantine and old.is_dir() and not old.is_symlink():
+                shutil.rmtree(old, ignore_errors=True)
 
 
 def main():

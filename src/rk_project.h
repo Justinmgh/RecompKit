@@ -34,3 +34,9 @@ BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
 // reports, linked roots and protected results are never selected.
 NSArray<NSString *> *RKOldBuildFolders(NSURL *builds, NSUInteger keep, NSString *protectedName);
 BOOL RKDeleteFinishedBuildFolder(NSURL *builds, NSString *name);
+
+// Validates prebuilt iOS frameworks listed by project-relative <Name>.framework paths: flat layout,
+// thin arm64 iOS MH_DYLIB (minos <= 16.0), install name @rpath/<Name>.framework/<Name>, Info.plist
+// executable/package type, and dependencies limited to system paths or other embedded frameworks.
+// Returns nil on success, otherwise an actionable diagnostic. `details` maps name to metadata.
+NSString *RKValidateEmbeddedFrameworks(NSURL *root, NSArray<NSString *> *relative, NSDictionary **details);

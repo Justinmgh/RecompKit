@@ -105,6 +105,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         if argv is None:argv=shlex.split(entry['command'],posix=True)
         if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):
             raise ValueError('invalid command arguments')
+        argv=expand_response_files(root,directory,argv)
         if not COMPILER.fullmatch(pathlib.Path(argv[0]).name):
             raise ValueError('only direct compiler commands are supported')
         opts='0';includes=[];system=[];defines={};standard=None;arc=False;input_seen=False;c_seen=False
@@ -121,7 +122,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 if a=='-isysroot' and not re.fullmatch(r'iPhoneOS[0-9.]*\.sdk',pathlib.Path(value).name):raise ValueError('not an iPhoneOS SDK')
                 continue
             if a in ('-miphoneos-version-min=16.0','-mios-version-min=16.0'):continue
-            if a.startswith('@'):raise ValueError(f'response files are not supported: {a}')
+            if a.startswith('@'):raise ValueError(f'unexpanded response file: {a}')
             if NEUTRAL.fullmatch(a):continue
             if a.startswith('-std='):
                 standard=a[5:]
@@ -226,6 +227,25 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         data.update(schema=2,resources=paths)
     serialize_manifest(data)
     return data
+
+def expand_response_files(root,directory,argv):
+    """Expand @file arguments (one level, POSIX quoting, no shell expansion); files must live inside the project root."""
+    out=[argv[0]]
+    for a in argv[1:]:
+        if not a.startswith('@') or len(a)==1:out.append(a);continue
+        path=pathlib.Path(a[1:])
+        path=(pathlib.Path(directory)/path if not path.is_absolute() else path)
+        try:resolved=path.resolve(strict=True)
+        except OSError:raise ValueError(f'response file not found: {a}')
+        if root.resolve() not in resolved.parents:raise ValueError(f'response file outside project root: {a}')
+        if not resolved.is_file():raise ValueError(f'response file is not a regular file: {a}')
+        if resolved.stat().st_size>1<<20:raise ValueError(f'response file larger than 1 MiB: {a}')
+        try:parts=shlex.split(resolved.read_text(encoding='utf-8'),posix=True)
+        except (UnicodeDecodeError,ValueError) as e:raise ValueError(f'unreadable response file {a}: {e}')
+        if any(x.startswith('@') for x in parts):raise ValueError(f'nested response files are not supported: {a}')
+        out.extend(parts)
+        if len(out)>4096:raise ValueError('expanded command exceeds 4096 arguments')
+    return out
 
 def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=()):
     """Collect first blocker per command, then check full-project settings if possible.

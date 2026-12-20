@@ -37,6 +37,7 @@ if [ -f "$UP/llvm-src/llvm/LICENSE.TXT" ]; then cp "$UP/llvm-src/llvm/LICENSE.TX
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -O1 -I"$ROOT/src" -c "$ROOT/src/rk_project.m" -o "$BUILD/rk_project.o"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_zip.c" -o "$BUILD/rk_zip.o"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_resources.c" -o "$BUILD/rk_resources.o"
+"$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_framework.c" -o "$BUILD/rk_framework.o"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_macho.c" -o "$BUILD/rk_macho.o"
 shopt -s nullglob
 LIBS=("$UP/llvm-ios-build/lib/"*.a)
@@ -44,7 +45,7 @@ LIBS=("$UP/llvm-ios-build/lib/"*.a)
 test -f "$UP/out/libioscc.a"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_archive.c" -o "$BUILD/rk_archive.o"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -c "$ROOT/src/rk_archive_write.c" -o "$BUILD/rk_archive_write.o"
-"$LINKER" -arch arm64 -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -adhoc_codesign -dead_strip -o "$APP/RecompKit" "$BUILD/main.o" "$BUILD/rk_project.o" "$BUILD/rk_zip.o" "$BUILD/rk_resources.o" "$BUILD/rk_macho.o" "$BUILD/rk_archive.o" "$BUILD/rk_archive_write.o" "$UP/out/libioscc.a" "${LIBS[@]}" -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework CoreFoundation -framework Security -lSystem -lobjc -lc++
+"$LINKER" -arch arm64 -platform_version ios 16.0 "$VERSION" -syslibroot "$SDK" -adhoc_codesign -dead_strip -o "$APP/RecompKit" "$BUILD/main.o" "$BUILD/rk_project.o" "$BUILD/rk_zip.o" "$BUILD/rk_resources.o" "$BUILD/rk_framework.o" "$BUILD/rk_macho.o" "$BUILD/rk_archive.o" "$BUILD/rk_archive_write.o" "$UP/out/libioscc.a" "${LIBS[@]}" -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -framework CoreFoundation -framework Security -lSystem -lobjc -lc++
 python3 - "$APP/Info.plist" <<'PY'
 import plistlib,sys
 orient=['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight']

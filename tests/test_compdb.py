@@ -163,6 +163,22 @@ class ConverterTests(unittest.TestCase):
                 self.setUp();self.entries[0]['arguments'].append(flag)
                 if flag=='-std=gnu17':self.entries[0]['arguments'][3]=flag
                 with self.assertRaises(ValueError):self.convert()
+    def test_response_files(self):
+        (self.root/'flags.rsp').write_text('-Iinc "-DNAME=a b"\n')
+        for e in self.entries:e['arguments'].append('@flags.rsp')
+        d=self.convert()
+        self.assertEqual(d['defines']['NAME'],'a b')
+        outside=pathlib.Path(self.temp.name+'-out.rsp');outside.write_text('-DX=1')
+        nested=self.root/'n.rsp';nested.write_text('@flags.rsp')
+        big=self.root/'big.rsp';big.write_text('-DX=1 '*200000)
+        for name in (str(outside),'n.rsp','big.rsp','missing.rsp'):
+            with self.subTest(name=name):
+                self.setUp();self.entries[0]['arguments'].append('@'+name)
+                with self.assertRaises(ValueError):self.convert()
+        (self.root/'link.rsp').symlink_to(outside)
+        self.setUp();self.entries[0]['arguments'].append('@link.rsp')
+        with self.assertRaises(ValueError):self.convert()
+        outside.unlink()
     def test_exclude_patterns(self):
         (self.root/'t.c').touch()
         d=self.convert(entries=self.entries+[dict(directory=str(self.root),file='t.c',arguments=['clang','-c','t.c','-O9'])],exclude=['t.c'])
