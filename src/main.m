@@ -183,10 +183,13 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         NSURL *projects=[documents URLByAppendingPathComponent:@"Projects" isDirectory:YES];
         NSURL *fixtures=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"project-example" isDirectory:YES];
         if(!RKInstallExample(projects,fixtures,&exampleError))[self append:exampleError?:@"Cannot prepare Example project."];
-        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"StressExample":@"project-stress",@"TargetSettingsExample":@"project-target-settings",@"ResourceExample":@"project-resources",@"ResumeExample":@"project-resume"};
+        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"StressExample":@"project-stress",@"TargetSettingsExample":@"project-target-settings",@"ResourceExample":@"project-resources",@"FrameworkExample":@"project-framework",@"ResumeExample":@"project-resume"};
         for(NSString *folder in bundled){
             NSString *resource=bundled[folder];
-            if(!RKInstallBundledProject(projects,[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES],folder,&exampleError))
+            NSURL *bundledURL=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES];
+            // Self-hosted minimal bundles do not include every optional sample.
+            if(![NSFileManager.defaultManager fileExistsAtPath:bundledURL.path])continue;
+            if(!RKInstallBundledProject(projects,bundledURL,folder,&exampleError))
                 [self append:exampleError?:@"Cannot prepare sample project."];
         }
     }
