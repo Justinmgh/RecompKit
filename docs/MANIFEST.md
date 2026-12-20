@@ -106,3 +106,6 @@ Up to 16 project-relative `<Name>.framework` directories (flat iOS layout, no sy
 | Prebuilt LLVM cache | Verified/staged with exact identity; old quarantines pruned; **not validated on macOS**. Cache keys are immutable: bump `rk-prebuilt-v1` to replace a bad entry; mind the 10 GB Actions cache limit |
 | Converter | `@response` files (one level, in-root, ≤1 MiB, ≤4096 args) expanded; nested/outside/oversized rejected |
 | Self-hosting | **Not yet possible**: needs `libioscc.a` + LLVM libs + headers (exported by the prebuilt cache), a schema 2 manifest listing `src/*.m|c`, and ld64.lld dylib/rpath behaviour verified on device |
+
+## `file_sharing` (schema 2, apps only)
+Boolean; when `true` the generated Info.plist adds `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` so the app's documents appear in Files (needed for a self-hosted RecompKit). Default off. See SELF_HOSTING.md for `prepare-selfhost.py`, `prepare-generated.py` and `--target-deps`. Device fixture `project-framework` (resources + two archive targets + embedded `RKFx.framework`) is created by `package-linux.sh`; its incremental steps are in the `prepare-examples.py` comment. Not run on a device.

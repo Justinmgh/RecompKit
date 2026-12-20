@@ -42,6 +42,8 @@ xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -Wno-deprecated-declar
 "$HOST_TEST/project-test"
 echo "Checking Apple archive writer and preprocessed language modes"
 bash "$ROOT/scripts/test-project-macos.sh" "$SDK" "$HOST_TEST"
+echo "Checking ARM64 iOS dylib link and runtime paths"
+bash "$ROOT/scripts/test-framework-macos.sh" "$SDK" "$HOST_TEST"
 echo "Checking iPadOS application and C sources"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -fobjc-arc -fblocks -Werror=implicit-function-declaration -Werror=objc-method-access -fsyntax-only -I"$HOST_TEST/include" -I"$ROOT/src" "$ROOT/src/main.m" "$ROOT/src/rk_project.m"
 "$CC" -target arm64-apple-ios16.0 -isysroot "$SDK" -fsyntax-only "$ROOT/src/rk_zip.c" "$ROOT/src/rk_resources.c" "$ROOT/src/rk_framework.c" "$ROOT/src/rk_macho.c" "$ROOT/src/rk_archive.c" "$ROOT/src/rk_archive_write.c"

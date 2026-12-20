@@ -228,6 +228,16 @@ class ConverterTests(unittest.TestCase):
         (self.root/'flags.rsp').write_text('-Wall')
         self.entries[0]['arguments'].extend(['@flags.rsp']+['-Wall']*4096)
         with self.assertRaisesRegex(ValueError,'4096 arguments'):self.convert()
+    def test_target_dependency_link_order(self):
+        (self.root/'m.c').touch()
+        self.entries.append(dict(directory=str(self.root),file='m.c',arguments=['clang','-c','m.c','-std=c17','-O2','-Iinc','-DVALUE=7','-o','m.o']))
+        base=dict(library_targets=['Base=a.c','App=b.cpp'])
+        self.assertEqual([t['name'] for t in self.convert(**base)['library_targets']],['Base','App'])
+        d=self.convert(target_deps=['App=Base'],**base)
+        self.assertEqual([t['name'] for t in d['library_targets']],['App','Base'])
+        for bad in (['App=Base','Base=App'],['App=App'],['App=Missing'],['Nope=Base'],['App=']):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):self.convert(target_deps=bad,**base)
+        with self.assertRaises(ValueError):self.convert(target_deps=['App=Base'])
     def test_exclude_patterns(self):
         (self.root/'t.c').touch()
         d=self.convert(entries=self.entries+[dict(directory=str(self.root),file='t.c',arguments=['clang','-c','t.c','-O9'])],exclude=['t.c'])

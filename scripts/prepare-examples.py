@@ -6,7 +6,7 @@ import shutil
 import sys
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
-def prepare(app, archive):
+def prepare(app, archive, framework=None):
     app=pathlib.Path(app)
     manifest=json.loads((ROOT/'examples/manifest/recompkit.json').read_text())
     def make(folder,name,bundle):
@@ -97,6 +97,19 @@ def prepare(app, archive):
         '    NSString *two=[NSString stringWithContentsOfFile:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"config.txt"] encoding:NSUTF8StringEncoding error:NULL];\n'
         '    label.numberOfLines=0; label.text=[NSString stringWithFormat:@"%@\\n%@",rk_message(),([one isEqualToString:@"resource-ok"] && [two isEqualToString:@"config-ok"])?@"Resources OK":@"Resources FAILED"];'))
     (resource_project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
+    if framework is not None:
+        # Combined device fixture: schema 2 + two archive targets + resources + an embedded
+        # framework. Incremental check: edit shared/common.h -> only Left/Right/app objects that
+        # include it miss; then edit Assets/sub/message.txt -> zero compiles, repackage only.
+        full=app/'project-framework'
+        shutil.copytree(resource_project,full,dirs_exist_ok=True)
+        shutil.copytree(framework,full/'Vendor'/'RKFx.framework',dirs_exist_ok=True,symlinks=False)
+        helper=(full/'helper.c').read_text()
+        marker='int rk_factor(void) { return rk_left_0()+rk_left_1()+rk_right_0()+rk_right_1(); }'
+        assert marker in helper
+        (full/'helper.c').write_text(helper.replace(marker,'extern int rk_fx_value(void);\nint rk_factor(void) { return rk_left_0()+rk_left_1()+rk_right_0()+rk_right_1()+rk_fx_value(); }'))
+        fdata=dict(data,name='RKFrameworkExample',bundle_id='dev.recompkit.frameworkexample',embedded_frameworks=['Vendor/RKFx.framework'])
+        (full/'recompkit.json').write_text(json.dumps(fdata,indent=2)+'\n')
     project=app/'project-source-library';project.mkdir(exist_ok=True)
     (project/'left.c').write_text(left);(project/'right.c').write_text(right)
     data=dict(manifest,name='RKSourceLibrary',bundle_id='dev.recompkit.sourcelibrary',product_type='static_library',
@@ -111,4 +124,4 @@ def prepare(app, archive):
     data['sources']=list(data['sources'])+parts+['finish.c']
     (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
 if __name__=='__main__':
-    prepare(sys.argv[1],sys.argv[2])
+    prepare(sys.argv[1],sys.argv[2],sys.argv[3] if len(sys.argv)>3 else None)
