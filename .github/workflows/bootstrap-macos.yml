@@ -10,6 +10,10 @@ on:
         options:
           - preflight
           - bootstrap
+      export_selfhost:
+        description: "Also export portable self-host project after bootstrap"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -96,3 +100,20 @@ jobs:
             dist/RecompKit-0.8.0-build10-bootstrap.ipa
             dist/bootstrap.log
           if-no-files-found: warn
+      - name: Prepare portable self-host project
+        if: success() && inputs.export_selfhost
+        run: |
+          set -euo pipefail
+          identity="$(bash scripts/bootstrap-macos.sh --identity)"
+          python3 scripts/prepare-selfhost.py "$RK_PREBUILT_ROOT/$identity" "$identity" dist/SelfHostProject
+          xcrun --sdk macosx clang -I src tests/archive_driver.c src/rk_archive.c -o "$RUNNER_TEMP/rk-archive-check"
+          find dist/SelfHostProject/libs -name '*.a' -type f -print0 | while IFS= read -r -d '' archive; do
+            "$RUNNER_TEMP/rk-archive-check" "$archive" || exit 1
+          done
+      - uses: actions/upload-artifact@v4
+        if: success() && inputs.export_selfhost
+        with:
+          name: RecompKit-0.8.0-build10-selfhost-project
+          path: dist/SelfHostProject/
+          if-no-files-found: error
+          retention-days: 7
