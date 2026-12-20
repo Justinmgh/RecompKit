@@ -1,5 +1,21 @@
 # Manual-only. Do not trigger expensive LLVM builds for every commit.
 workflows:
+  recompkit-preflight:
+    name: RecompKit Apple preflight (no LLVM build)
+    instance_type: mac_mini_m2
+    max_build_duration: 15
+    environment:
+      xcode: "26.4"
+    scripts:
+      - name: Apple SDK and Foundation checks
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          mkdir -p dist
+          bash scripts/preflight-macos.sh 2>&1 | tee dist/preflight.log
+    artifacts:
+      - dist/preflight.log
   recompkit-bootstrap:
     name: RecompKit native compiler bootstrap (unsigned/ad-hoc)
     instance_type: mac_mini_m2
@@ -26,7 +42,7 @@ workflows:
           export CCACHE_BASEDIR="$CM_BUILD_DIR"
           ccache --max-size=4G
           python3 -m unittest discover -s tests -p 'test_*.py' -v
-          bash -n scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh
+          for script in scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh scripts/preflight-macos.sh scripts/test-project-macos.sh; do bash -n "$script" || exit $?; done
       - name: Build native ARM64 LLVM and RecompKit
         script: |
           #!/bin/bash

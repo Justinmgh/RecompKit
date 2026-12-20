@@ -1,10 +1,37 @@
 name: RecompKit bootstrap (manual)
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Preflight only (cheap) or full LLVM bootstrap"
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - bootstrap
 permissions:
   contents: read
 jobs:
+  preflight:
+    if: inputs.mode == 'preflight'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apple SDK and Foundation checks (no LLVM build)
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          bash scripts/preflight-macos.sh 2>&1 | tee dist/preflight.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RecompKit-macos-preflight
+          path: dist/preflight.log
+          if-no-files-found: warn
   bootstrap:
+    if: inputs.mode == 'bootstrap'
     runs-on: macos-15
     timeout-minutes: 180
     env:
