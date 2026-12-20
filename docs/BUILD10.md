@@ -21,9 +21,11 @@ The host roundtrip verifies resource byte content and ZIP CRC, not iPadOS signin
 | Feature | Host-tested | Apple preflight | Device |
 |---|---|---|---|
 | Resources | yes | passed (earlier) | pending |
-| Embedded frameworks (validator) | yes | dylib step added, not run | pending (needs external re-sign) |
+| Embedded frameworks (validator) | yes | Apple dylib link/rpath passed | pending (needs external re-sign) |
 | Generated sources/headers (`prepare-generated.py`) | yes | n/a | n/a |
 | Target dependency ordering (converter) | yes | n/a | n/a |
 | Self-host project (`prepare-selfhost.py`) | yes (synthetic toolchain) | n/a | pending |
 | Prebuilt LLVM reuse | yes | not validated | n/a |
-| `file_sharing` plist keys | no (Foundation) | driver cases added, not run | pending |
+| `file_sharing` plist keys | no (Foundation) | loader cases passed | pending |
+
+Apple preflight [run 50585941693](https://github.com/Justinmgh/RecompKit/actions/runs/50585941693), code commit `16c0677`, passed the Foundation, C17, Apple archive and Apple dylib/link/rpath checks. The embedded LLVM, full IPA packaging, optional real toolchain export and device execution remain unverified.
