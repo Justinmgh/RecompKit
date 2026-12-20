@@ -27,7 +27,7 @@
 - Separate timing for preprocessed hashes and diagnostic writing; unchanged content hashing for correctness.
 - 2,048 total app sources, maximum 512 members per archive, 1,024-source stress project with four ordered archives.
 - Explicit ordered library-target patterns and standalone archive product in restricted host compile-database converter; no arbitrary commands or automatic CMake dependency discovery.
-- Build 9 Apple/device validation pending; compiler concurrency remains a separate research task.
+- Build 9 Apple preflight and bootstrap passed; 1,024-source warm device build passed and tester confirmed signed StressExample and TargetSettingsExample outputs. See VALIDATION.md for open device acceptance items. Compiler concurrency remains a separate research task.
 
 ## Stop/go criteria
 Milestone 1's installed device-generated IPA gate is satisfied for the tested iPad and sample. Do not generalize to other devices, SDKs or projects without testing. Do not promise parallel builds or background operation until proven. SDK import is a real risk: provider access, headers, symlinks, version, runtime stubs and license terms. A runtime may require compiler-rt builtins later. LLD recovery may require app restart. No JIT is necessary for generating files; JIT execution is out of scope. Signing is a separate step, not a bypass.
