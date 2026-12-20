@@ -84,6 +84,19 @@ def prepare(app, archive):
         'extern int rk_left_0(void), rk_left_1(void), rk_right_0(void), rk_right_1(void);\n'
         'int rk_factor(void) { return rk_left_0()+rk_left_1()+rk_right_0()+rk_right_1(); }\n')
     (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
+    # Real bundle data: both a nested directory and a root file must be readable at runtime.
+    resource_project=app/'project-resources'
+    shutil.copytree(project,resource_project,dirs_exist_ok=True)
+    data=dict(data,name='RKResourceExample',bundle_id='dev.recompkit.resourceexample',resources=['Assets','config.txt'])
+    (resource_project/'Assets/sub').mkdir(parents=True,exist_ok=True)
+    (resource_project/'Assets/sub/message.txt').write_text('resource-ok')
+    (resource_project/'config.txt').write_text('config-ok')
+    main=resource_project/'main.m'
+    main.write_text(main.read_text().replace('label.text = rk_message();',
+        'NSString *one=[NSString stringWithContentsOfFile:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Assets/sub/message.txt"] encoding:NSUTF8StringEncoding error:NULL];\n'
+        '    NSString *two=[NSString stringWithContentsOfFile:[NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"config.txt"] encoding:NSUTF8StringEncoding error:NULL];\n'
+        '    label.numberOfLines=0; label.text=[NSString stringWithFormat:@"%@\\n%@",rk_message(),([one isEqualToString:@"resource-ok"] && [two isEqualToString:@"config-ok"])?@"Resources OK":@"Resources FAILED"];'))
+    (resource_project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
     project=app/'project-source-library';project.mkdir(exist_ok=True)
     (project/'left.c').write_text(left);(project/'right.c').write_text(right)
     data=dict(manifest,name='RKSourceLibrary',bundle_id='dev.recompkit.sourcelibrary',product_type='static_library',
