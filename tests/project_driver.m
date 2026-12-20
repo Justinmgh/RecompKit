@@ -43,8 +43,13 @@ static void testBuildRetentionEdges(NSURL *temp){
     check([RKOldBuildFolders(builds,0,nil) containsObject:lower],"lowercase UUID eligible");
     NSString *big=NSUUID.UUID.UUIDString;
     NSURL *bigRun=buildFixture(builds,big,@"failed",1);
-    NSFileHandle *handle=[NSFileHandle fileHandleForWritingToURL:[bigRun URLByAppendingPathComponent:@"report.json"] error:NULL];
-    [handle truncateFileAtOffset:16ull*1024*1024+1 error:NULL];[handle closeFile];
+    NSURL *bigReport=[bigRun URLByAppendingPathComponent:@"report.json"];
+    NSFileHandle *handle=[NSFileHandle fileHandleForWritingToURL:bigReport error:NULL];
+    check(handle!=nil,"open oversized report");
+    check([handle truncateAtOffset:16ull*1024*1024+1 error:NULL],"truncate oversized report");
+    check([handle closeAndReturnError:NULL],"close oversized report");
+    NSNumber *bigSize=nil;
+    check([bigReport getResourceValue:&bigSize forKey:NSURLFileSizeKey error:NULL]&&bigSize.unsignedLongLongValue==16ull*1024*1024+1,"oversized report size");
     check(![RKOldBuildFolders(builds,0,nil) containsObject:big]&&!RKDeleteFinishedBuildFolder(builds,big),"oversized report retained");
     // Wrong schema type, boolean schema and non-terminal status are not terminal reports.
     NSArray *bad=@[@{@"schema":@YES,@"steps":@[],@"summary":@"x",@"status":@"failed"},@{@"schema":@2,@"steps":@[],@"summary":@"x",@"status":@"failed"},
