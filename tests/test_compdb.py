@@ -105,7 +105,12 @@ class ConverterTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.convert(frameworks=['UIKit']*33)
         (self.root/'lib.a').touch()
         self.assertEqual(len(self.convert(libraries=['lib.a']*128)['static_libraries']),128)
-        with self.assertRaises(ValueError):self.convert(libraries=['lib.a']*129)
+        self.assertEqual(self.convert(libraries=['lib.a']*128)['schema'],1)
+        for n in (129,162,256):
+            result=self.convert(libraries=['lib.a']*n)
+            self.assertEqual(result['schema'],2)
+            self.assertEqual(len(result['static_libraries']),n)
+        with self.assertRaises(ValueError):self.convert(libraries=['lib.a']*257)
     def test_macro_lengths_and_control_characters(self):
         for flag in ('-D'+'X'*129+'=1','-DX='+'x'*1025,'-DX='+'\U0001f600'*513,'-DX=bad\nvalue','-DX=bad\u200dvalue'):
             with self.subTest(flag=flag):

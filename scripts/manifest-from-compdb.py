@@ -102,8 +102,8 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         if not sep or not pattern or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}",name_part) or name_part.lower() in target_names:
             raise ValueError(f"invalid or duplicate library target: {spec}")
         target_names.add(name_part.lower());target_specs.append((name_part,pattern))
-    if len(frameworks)>32 or len(libraries)>128:
-        raise ValueError('frameworks and static libraries limited to 32 and 128 entries respectively')
+    if len(frameworks)>32 or len(libraries)>256:
+        raise ValueError('frameworks and static libraries limited to 32 and 256 entries respectively')
     for f in frameworks:
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',f):raise ValueError(f'invalid framework: {f}')
     if not isinstance(entries,list) or not all(isinstance(e,dict) for e in entries):
@@ -199,7 +199,8 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         else:app_sources.append(source)
     if not app_sources:raise ValueError("no main product sources remain")
     if any(not t["sources"] or len(t["sources"])>512 for t in grouped):raise ValueError("each library target must contain 1–512 sources")
-    schema=1
+    # Larger archive sets require schema 2; retain schema 1 for legacy projects.
+    schema=2 if len(libs)>128 else 1
     if per_target_settings:
         if not grouped:raise ValueError("--per-target-settings requires --library-target")
         def group_settings(group_sources,label):

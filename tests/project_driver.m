@@ -1,6 +1,7 @@
 #import "rk_project.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -162,7 +163,17 @@ static void testBuildRetention(NSURL *temp){
     }
     check([fm fileExistsAtPath:outside.path],"external target survives");
 }
-int main(void){
+int main(int argc,char **argv){
+    if(argc==3&&!strcmp(argv[1],"--validate-manifest")){
+        @autoreleasepool {
+            NSString *path=[NSString stringWithUTF8String:argv[2]],*why=nil;
+            NSDictionary *manifest=path?RKLoadProjectManifest([NSURL fileURLWithPath:path isDirectory:YES],&why):nil;
+            if(!manifest){fprintf(stderr,"Exported manifest rejected: %s\n",(why?:@"invalid path").UTF8String);return 1;}
+            printf("Exported manifest accepted: %lu static libraries\n",(unsigned long)[manifest[@"static_libraries"] count]);
+            return 0;
+        }
+    }
+    if(argc!=1)return 64;
     @autoreleasepool {
         NSFileManager *fm=NSFileManager.defaultManager;
         NSURL *temp=[fm.temporaryDirectory URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
@@ -242,6 +253,25 @@ int main(void){
             writeText([root URLByAppendingPathComponent:@"libtest.a"],@"test path (archive checked at build time)");
             d[@"static_libraries"]=@[@"libtest.a"];writeManifest(root,d);
             check([RKLoadProjectManifest(root,&why)[@"static_libraries"] count]==1,"accept existing archive path");
+            // Match the actual LLVM bootstrap inventory and test both schema boundaries.
+            NSMutableArray *largeLibraries=[NSMutableArray array];
+            for(NSUInteger i=0;i<257;i++){
+                NSString *file=[NSString stringWithFormat:@"llvm%03lu.a",(unsigned long)i];
+                writeText([root URLByAppendingPathComponent:file],@"loader path fixture");
+                [largeLibraries addObject:file];
+            }
+            d[@"static_libraries"]=[largeLibraries subarrayWithRange:NSMakeRange(0,128)];writeManifest(root,d);
+            check(RKLoadProjectManifest(root,&why)!=nil,"schema 1 accepts 128 libraries");
+            d[@"static_libraries"]=[largeLibraries subarrayWithRange:NSMakeRange(0,129)];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"schema 1 rejects 129 libraries");
+            d[@"schema"]=@2;
+            for(NSNumber *count in @[@129,@162,@256]){
+                d[@"static_libraries"]=[largeLibraries subarrayWithRange:NSMakeRange(0,count.unsignedIntegerValue)];writeManifest(root,d);
+                check([RKLoadProjectManifest(root,&why)[@"static_libraries"] count]==count.unsignedIntegerValue,"schema 2 large library set accepted");
+            }
+            d[@"static_libraries"]=largeLibraries;writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"schema 2 rejects 257 libraries");
+            d[@"schema"]=@1;
             [d removeObjectForKey:@"static_libraries"];
             d[@"product_type"]=@"static_library";writeManifest(root,d);
             valid=RKLoadProjectManifest(root,&why);

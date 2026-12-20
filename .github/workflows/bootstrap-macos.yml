@@ -125,9 +125,14 @@ jobs:
           set -euo pipefail
           identity="$(bash scripts/bootstrap-macos.sh --identity)"
           python3 scripts/prepare-selfhost.py "$RK_PREBUILT_ROOT/$identity" "$identity" dist/SelfHostProject --samples-ipa dist/RecompKit-0.8.0-build10-bootstrap.ipa
+          # Check the real export with the same Foundation loader used on device.
+          xcrun --sdk macosx clang -c src/rk_resources.c -o "$RUNNER_TEMP/rk-resources.o"
+          xcrun --sdk macosx clang -c src/rk_framework.c -o "$RUNNER_TEMP/rk-framework.o"
+          xcrun --sdk macosx clang -fobjc-arc -Wno-deprecated-declarations -I src tests/project_driver.m src/rk_project.m "$RUNNER_TEMP/rk-resources.o" "$RUNNER_TEMP/rk-framework.o" -framework Foundation -framework CoreFoundation -o "$RUNNER_TEMP/rk-manifest-check"
+          "$RUNNER_TEMP/rk-manifest-check" --validate-manifest dist/SelfHostProject
           xcrun --sdk macosx clang -I src tests/archive_driver.c src/rk_archive.c -o "$RUNNER_TEMP/rk-archive-check"
           find dist/SelfHostProject -name '*.a' -type f -print0 | while IFS= read -r -d '' archive; do
-            "$RUNNER_TEMP/rk-archive-check" "$archive" || exit 1
+            "$RUNNER_TEMP/rk-archive-check" "$archive" || { echo "Rejected archive: $archive" >&2; exit 1; }
           done
           xcrun --sdk macosx clang -I src tests/framework_check_driver.c src/rk_framework.c -o "$RUNNER_TEMP/rk-framework-check"
           "$RUNNER_TEMP/rk-framework-check" framework dist/SelfHostProject/samples/project-framework/Vendor/RKFx.framework

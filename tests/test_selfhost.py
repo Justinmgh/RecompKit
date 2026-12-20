@@ -48,6 +48,30 @@ class SelfHostTests(unittest.TestCase):
         self.assertFalse(any(p.is_symlink() for p in a.rglob("*")))
         self.assertEqual(m["bundle_id"], "dev.recompkit.selfhost")
 
+    def test_real_bootstrap_archive_count_and_schema2_boundary(self):
+        source = self.root / "source"
+        # Run 50592060073 produced libioscc plus 161 LLVM archives.
+        for count in (162, 256, 257):
+            existing = list((source / cache.LIB).glob("*.a"))
+            for i in range(count - 1 - len(existing)):
+                (source / cache.LIB / f"libExtra{len(existing)+i:03d}.a").write_bytes(ARCHIVE)
+            toolchain = self.root / f"tc-{count}"
+            cache.stage(source, toolchain, KEY)
+            out = self.root / f"out-{count}"
+            r = self.run_tool(out, toolchain=toolchain)
+            if count == 257:
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn("257 static libraries exceed", r.stderr)
+                self.assertFalse(out.exists())
+            else:
+                self.assertEqual(r.returncode, 0, r.stderr)
+                m = json.loads((out / "recompkit.json").read_text())
+                self.assertEqual(m["schema"], 2)
+                self.assertEqual(len(m["static_libraries"]), count)
+                self.assertEqual(m["static_libraries"][0], "libs/libioscc.a")
+                self.assertEqual(m["static_libraries"][1:], sorted(m["static_libraries"][1:]))
+                self.assertTrue(all((out / lib).is_file() for lib in m["static_libraries"]))
+
     def test_refuses_wrong_key_tampering_and_existing_output(self):
         out = self.root / "out"
         self.assertNotEqual(self.run_tool(out, key="c" * 64).returncode, 0)

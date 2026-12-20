@@ -241,8 +241,9 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     for (id name in frameworks) if (!Match(name,@"\\A[A-Za-z][A-Za-z0-9_]*\\z",64))
         return Reject(diagnostic,@"Invalid SDK framework name.");
     NSArray *libraries=d[@"static_libraries"]?:@[];
-    if(![libraries isKindOfClass:NSArray.class]||libraries.count>128||(archive&&libraries.count))
-        return Reject(diagnostic,@"static_libraries must list up to 128 relative .a paths.");
+    NSUInteger libraryLimit=v2?256:128;
+    if(![libraries isKindOfClass:NSArray.class]||libraries.count>libraryLimit||(archive&&libraries.count))
+        return Reject(diagnostic,[NSString stringWithFormat:@"static_libraries must list up to %lu relative .a paths for this schema.",(unsigned long)libraryLimit]);
     for(id library in libraries){
         if(!Relative(library)||![[[library pathExtension] lowercaseString] isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing static library: %@",library]);

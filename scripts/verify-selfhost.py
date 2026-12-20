@@ -3,6 +3,7 @@
 import hashlib, json, pathlib, re, sys
 
 REQUIRED_LICENSES = ("LICENSE-RecompKit.txt", "LICENSE-ios-compiler.txt", "LICENSE-LLVM.txt")
+MAX_STATIC_LIBRARIES = 256  # Schema 2 app; schema 1 remains capped at 128.
 FLAGS_MIN_FRAMEWORKS = {"UIKit", "Foundation", "UniformTypeIdentifiers", "CoreFoundation", "Security"}
 
 
@@ -71,8 +72,8 @@ def verify(root):
     libs = manifest.get("static_libraries", [])
     if not libs or libs[0] != "libs/libioscc.a":
         problems.append("libioscc.a must be the first static library")
-    if len(libs) != len(set(libs)) or len(libs) > 128:
-        problems.append("static libraries duplicated or over 128")
+    if len(libs) != len(set(libs)) or len(libs) > MAX_STATIC_LIBRARIES:
+        problems.append(f"static libraries duplicated or over {MAX_STATIC_LIBRARIES}")
     for lib in libs:
         if lib not in actual:
             problems.append(f"manifest library missing: {lib}")

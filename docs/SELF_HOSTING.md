@@ -43,3 +43,6 @@ Same sources, frameworks, link inputs (libioscc first, then LLVM archives), bund
 3. Build the exported self-host project; record time, peak memory, free storage, IPA size; run `verify-ipa.py --selfhost` on the exported IPA; re-sign, install as `dev.recompkit.selfhost`, run the compiler self-test.
 
 The cheap manual macOS preflight now runs the complete host regression suite before Apple SDK checks and uploads both logs; it does not build LLVM. For a manually prepared export use `--samples-ipa dist/RecompKit-0.8.0-build10-bootstrap.ipa` (mutually exclusive with the explicit sample inputs). The bootstrap fixture payload is checked before cache save and export. Static IPA checks are not signatures or device launch verification.
+
+### Actual bootstrap inventory
+Run 50592060073 successfully created and verified the bootstrap IPA and saved the prebuilt LLVM cache, but self-host export rejected 162 libraries against the old cap of 128. Schema 2 now permits up to 256 while schema 1 stays at 128. The export validates its actual manifest with the Foundation loader before upload. The compiler cache identity is unchanged by this fix. The updated export and iPad build remain to be verified.

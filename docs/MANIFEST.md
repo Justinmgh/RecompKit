@@ -109,3 +109,6 @@ Up to 16 project-relative `<Name>.framework` directories (flat iOS layout, no sy
 
 ## `file_sharing` (schema 2, apps only)
 Boolean; when `true` the generated Info.plist adds `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace` so the app's documents appear in Files (needed for a self-hosted RecompKit). Default off. See SELF_HOSTING.md for `prepare-selfhost.py`, `prepare-generated.py` and `--target-deps`. Device fixture `project-framework` (resources + two archive targets + embedded `RKFx.framework`) is created by `package-linux.sh`; its incremental steps are in the `prepare-examples.py` comment. Not run on a device.
+
+### Static-library inventory (Build 10)
+Schema 1 retains the limit of 128 imported static libraries. Schema 2 app manifests accept up to 256 ordered indexed ARM64 iOS archives (including libioscc); no archives are omitted by the self-host exporter. The converter automatically selects schema 2 for 129–256 archives. Run 50592060073 produced 162 archives; the former limit blocked only the self-host export.

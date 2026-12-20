@@ -28,7 +28,7 @@ verifier = _load("verify_selfhost", "verify-selfhost.py")
 VERSION, BUILD = "0.8.0", "10"
 BUNDLE_ID = "dev.recompkit.selfhost"
 FRAMEWORKS = ["UIKit", "Foundation", "UniformTypeIdentifiers", "CoreFoundation", "Security"]
-MAX_STATIC_LIBRARIES = 128
+MAX_STATIC_LIBRARIES = verifier.MAX_STATIC_LIBRARIES
 MAX_RESOURCE_FILES, MAX_RESOURCE_BYTES = 4096, 256 << 20
 
 
@@ -57,11 +57,12 @@ def assemble(toolchain, key, dest, samples=None):
     put(toolchain / "ioscc.h", dest / "include/ioscc.h")
     put(toolchain / "out/libioscc.a", dest / "libs/libioscc.a")
     libs = ["libs/libioscc.a"]
-    for lib in sorted((toolchain / "llvm-ios-build/lib").glob("*.a")):
+    llvm_archives = sorted((toolchain / "llvm-ios-build/lib").glob("*.a"))
+    if len(llvm_archives) + 1 > MAX_STATIC_LIBRARIES:
+        raise ValueError(f"{len(llvm_archives) + 1} static libraries exceed the manifest limit of {MAX_STATIC_LIBRARIES}")
+    for lib in llvm_archives:
         put(lib, dest / "libs/llvm" / lib.name)
         libs.append(f"libs/llvm/{lib.name}")
-    if len(libs) > MAX_STATIC_LIBRARIES:
-        raise ValueError(f"{len(libs)} static libraries exceed the manifest limit of {MAX_STATIC_LIBRARIES}")
     headers = toolchain / prebuilt.HEADERS
     for p in sorted(headers.rglob("*")):
         if p.is_file():
