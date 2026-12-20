@@ -1,4 +1,4 @@
-#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
 #include "rk_resources.h"
 #include <dirent.h>
 #include <errno.h>
@@ -98,7 +98,10 @@ int rk_resources_collect(const char *root, const char *const *relative, size_t c
         char *copy = strdup(relative[i]);
         if (!prefix || !copy) { free(prefix); free(copy); rc = 1; break; }
         char *cursor = copy; int depth = -1;
-        for (char *part = strsep(&cursor, "/"); part && !rc; part = strsep(&cursor, "/")) {
+        while (cursor && !rc) {
+            char *part = cursor;
+            cursor = strchr(part, '/');
+            if (cursor) *cursor++ = '\0';
             if (++depth > 16) { rc = 1; break; }
             char *next = join(prefix, part);
             struct stat st;
