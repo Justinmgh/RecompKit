@@ -50,7 +50,7 @@ class ExampleTests(unittest.TestCase):
             self.assertNotEqual(before['dependent.c'],after['dependent.c'])
             self.assertEqual(before['independent.c'],after['independent.c'])
     def test_versioned_artifact_references(self):
-        name='RecompKit-0.7.0-build9-bootstrap.ipa'
+        name='RecompKit-0.8.0-build10-bootstrap.ipa'
         for path in ('scripts/package-linux.sh','scripts/bootstrap-macos.sh','.github/workflows/bootstrap-macos.yml','codemagic.yaml'):
             self.assertIn(name,(ROOT/path).read_text(),path)
 if __name__=='__main__':unittest.main()
