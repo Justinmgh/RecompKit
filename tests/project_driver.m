@@ -96,6 +96,14 @@ static void testEmbeddedFrameworks(NSURL *root){
     check(ok&&[ok[@"embedded_frameworks"] count]==1,"valid embedded framework");
     NSDictionary *details=nil;
     check(!RKValidateEmbeddedFrameworks(root,@[@"Vendor/Foo.framework"],&details)&&[details[@"Foo"][@"install_name"] isEqual:@"@rpath/Foo.framework/Foo"],"framework details");
+    // Distinct source directories map to the same case-insensitive bundle name.
+    writeFramework(root,@"Other/foo.framework",@"foo",dylibFixture(@"@rpath/foo.framework/foo",sys,2),@"foo");
+    check(RKValidateEmbeddedFrameworks(root,@[@"Vendor/Foo.framework",@"Other/foo.framework"],NULL)!=nil,"reject case-folded framework destination collision");
+    [fm removeItemAtURL:[root URLByAppendingPathComponent:@"Other"] error:NULL];
+    NSURL *link=[root URLByAppendingPathComponent:@"Vendor/Foo.framework/Linked"];
+    check([fm createSymbolicLinkAtURL:link withDestinationURL:[root URLByAppendingPathComponent:@"a.c"] error:NULL],"create linked framework resource");
+    check(!RKLoadProjectManifest(root,&why),"reject linked nested framework resource at load time");
+    [fm removeItemAtURL:link error:NULL];
     d[@"schema"]=@1;writeManifest(root,d);check(!RKLoadProjectManifest(root,&why),"schema 1 rejects frameworks");d[@"schema"]=@2;
     NSArray *cases=@[
         @[@"@rpath/Other.framework/Other",@"/usr/lib/libSystem.B.dylib",@2,@"Foo",@"wrong install name"],
