@@ -3,7 +3,8 @@ from test_archive_write import object_file,parse_archive
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 ITERATIONS=3000
 def cc(out,sources,sanitize=False):
-    flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-O1'] if sanitize else []
+    flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-O1'] if sanitize else []
+    if sanitize and sys.platform.startswith('linux'): flags+=['-no-pie']
     subprocess.run(['cc','-std=c11','-g','-Wall','-Wextra','-Werror',*flags,'-I',str(ROOT/'src'),*map(str,sources),'-o',str(out)],check=True,timeout=120)
 def index_of(archive):
     """Independent decoder: symbol name -> member name, from the Darwin ranlib table."""

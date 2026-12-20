@@ -74,6 +74,15 @@ static int walk(list *l, const char *name, const char *path, int depth) {
     closedir(d);
     return rc;
 }
+// Compare both leaf files and directory components; a file cannot also be a directory.
+static int names_collide(const char *a, const char *b) {
+    while (1) {
+        size_t na = strcspn(a, "/"), nb = strcspn(b, "/");
+        if (na != nb || strncasecmp(a, b, na)) return 0;
+        if (memcmp(a, b, na) || !a[na] || !b[nb]) return 1;
+        a += na + 1; b += nb + 1;
+    }
+}
 static int by_name(const void *a, const void *b) { return strcmp(((const rk_resource *)a)->name, ((const rk_resource *)b)->name); }
 
 void rk_resources_free(rk_resource *items, size_t count) {
@@ -122,13 +131,7 @@ int rk_resources_collect(const char *root, const char *const *relative, size_t c
         // sort alone misses collisions separated by other filenames.
         for (size_t i = 0; i < l.count && !rc; i++)
             for (size_t j = 0; j < i && !rc; j++) {
-                const char *a = l.items[i].name, *b = l.items[j].name;
-                while (1) {
-                    size_t na = strcspn(a, "/"), nb = strcspn(b, "/");
-                    if (na != nb || strncasecmp(a, b, na)) break;
-                    if (memcmp(a, b, na) || !a[na] || !b[nb]) { rc = 1; break; }
-                    a += na + 1; b += nb + 1;
-                }
+                if (names_collide(l.items[i].name, l.items[j].name)) rc = 1;
             }
         if (!rc && l.count > 1) qsort(l.items, l.count, sizeof *l.items, by_name);
     }

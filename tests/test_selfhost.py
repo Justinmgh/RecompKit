@@ -1,4 +1,4 @@
-import filecmp, importlib.util, json, pathlib, subprocess, sys, tempfile, unittest
+import filecmp, importlib.util, json, pathlib, subprocess, sys, tempfile, unittest, zipfile, struct
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("prebuilt", ROOT / "scripts/prebuilt-toolchain.py")
@@ -79,11 +79,50 @@ class SelfHostTests(unittest.TestCase):
         self.assertIn("unlocked file: extra.txt", r.stderr)
         self.assertIn("symlink: link", r.stderr)
 
+    def test_verifier_requires_locked_manifest(self):
+        out = self.root / "unlocked"
+        self.assertEqual(self.run_tool(out).returncode, 0)
+        lock_path = out / "selfhost.lock.json"
+        lock = json.loads(lock_path.read_text())
+        del lock["files"]["recompkit.json"]
+        lock_path.write_text(json.dumps(lock))
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/verify-selfhost.py"), str(out)],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unlocked file: recompkit.json", r.stderr)
+
     def test_non_archive_library_refused_before_publish(self):
         (self.toolchain / "llvm-ios-build/lib/libLLVMCore.a").write_bytes(b"junk")
         out = self.root / "bad"
         self.assertNotEqual(self.run_tool(out).returncode, 0)
         self.assertFalse(out.exists())
+
+    def test_workflow_exports_samples_from_bootstrap_ipa(self):
+        ipa = self.root / "fixture.ipa"
+        base = "Payload/RecompKit.app/"
+        with zipfile.ZipFile(ipa, "w") as z:
+            z.writestr(base + "project-library/libs/libfactor.a", ARCHIVE)
+            z.writestr(base + "project-framework/Vendor/RKFx.framework/RKFx",
+                       struct.pack("<IiiII", 0xFEEDFACF, 0x0100000C, 0, 6, 0) + b"\0" * 32)
+            z.writestr(base + "project-framework/Vendor/RKFx.framework/Info.plist", b"fixture")
+        out = self.root / "from-ipa"
+        args = [sys.executable, str(SCRIPT), str(self.toolchain), KEY]
+        r = subprocess.run(args + [str(out), "--samples-ipa", str(ipa)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((out / "samples/project-library/libs/libfactor.a").read_bytes(), ARCHIVE)
+        self.assertTrue((out / "samples/project-framework/Vendor/RKFx.framework/RKFx").is_file())
+        # Missing and case-only duplicate fixture paths must fail before publication.
+        with zipfile.ZipFile(ipa, "a") as z:
+            z.writestr(base + "project-library/libs/LIBFACTOR.A", ARCHIVE)
+        bad = self.root / "bad-ipa"
+        self.assertNotEqual(subprocess.run(args + [str(bad), "--samples-ipa", str(ipa)], capture_output=True).returncode, 0)
+        self.assertFalse(bad.exists())
+        flow = (ROOT / ".github/workflows/bootstrap-macos.yml").read_text()
+        self.assertIn("--samples-ipa dist/RecompKit-0.8.0-build10-bootstrap.ipa", flow)
+        self.assertIn("--bootstrap-fixtures", flow)
+        preflight = flow.split("  preflight:", 1)[1].split("  bootstrap:", 1)[0]
+        self.assertIn("unittest discover", preflight)
+        self.assertIn("dist/host-tests.log", preflight)
 
     def test_samples_export_and_flag_parity_with_package_script(self):
         lib = self.root / "libfactor.a"

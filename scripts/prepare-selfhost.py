@@ -10,7 +10,7 @@ Nothing is built or executed. The toolchain is verified against its identity key
 output is assembled in a sibling temp directory and renamed only on success, and
 selfhost.lock.json records a SHA-256 for every produced file (deterministic output).
 """
-import argparse, hashlib, importlib.util, json, pathlib, re, shutil, sys, tempfile
+import argparse, hashlib, importlib.util, json, pathlib, re, shutil, sys, tempfile, zipfile, stat
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("prebuilt", ROOT / "scripts/prebuilt-toolchain.py")
@@ -108,6 +108,38 @@ def assemble(toolchain, key, dest, samples=None):
     return manifest
 
 
+def extract_sample_inputs(ipa, directory):
+    """Read only the three known fixture files, never extract arbitrary ZIP paths."""
+    directory = pathlib.Path(directory)
+    base = "Payload/RecompKit.app/"
+    relative = {
+        "project-library/libs/libfactor.a": "libfactor.a",
+        "project-framework/Vendor/RKFx.framework/RKFx": "RKFx.framework/RKFx",
+        "project-framework/Vendor/RKFx.framework/Info.plist": "RKFx.framework/Info.plist",
+    }
+    vi = _load("verify_ipa", "verify-ipa.py")
+    with zipfile.ZipFile(ipa) as z:
+        names = z.namelist()
+        for src, dst in relative.items():
+            name = base + src
+            if names.count(name) != 1 or sum(n.lower() == name.lower() for n in names) != 1:
+                raise ValueError(f"missing or duplicate fixture: {src}")
+            info = z.getinfo(name)
+            kind = stat.S_IFMT(info.external_attr >> 16)
+            if info.is_dir() or kind not in (0, stat.S_IFREG) or not 0 < info.file_size <= 16 * 1024 * 1024:
+                raise ValueError(f"invalid fixture member: {src}")
+            data = z.read(info)
+            if dst.endswith("/RKFx") and vi.macho_kind(data) != vi.MH_DYLIB:
+                raise ValueError("fixture framework is not a thin ARM64 dylib")
+            target = directory / dst
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    archive = directory / "libfactor.a"
+    if not verifier.indexed_archive(archive):
+        raise ValueError("fixture library is not an indexed archive")
+    return archive, directory / "RKFx.framework"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("toolchain", type=pathlib.Path, help="staged prebuilt toolchain (see prebuilt-toolchain.py)")
@@ -115,9 +147,12 @@ def main():
     ap.add_argument("out", type=pathlib.Path, help="new project directory (must not exist)")
     ap.add_argument("--samples-archive", type=pathlib.Path, help="indexed ARM64 libfactor.a; with --samples-framework exports sample projects to samples/")
     ap.add_argument("--samples-framework", type=pathlib.Path, help="built RKFx.framework directory")
+    ap.add_argument("--samples-ipa", type=pathlib.Path, help="copy fixture inputs from the newly built bootstrap IPA")
     args = ap.parse_args()
     if bool(args.samples_archive) != bool(args.samples_framework):
         ap.error("--samples-archive and --samples-framework must be used together")
+    if args.samples_ipa and args.samples_archive:
+        ap.error("--samples-ipa cannot be combined with explicit fixture paths")
     if not re.fullmatch(r"[0-9a-f]{64}", args.key):
         ap.error("key must be a complete SHA-256 identity")
     if args.out.exists() or args.out.is_symlink():
@@ -128,9 +163,11 @@ def main():
         dest = pathlib.Path(temp) / "project"
         dest.mkdir()
         try:
-            manifest = assemble(args.toolchain, args.key, dest,
-                                (args.samples_archive, args.samples_framework) if args.samples_archive else None)
-        except (OSError, ValueError, RecursionError) as exc:
+            samples = (args.samples_archive, args.samples_framework) if args.samples_archive else None
+            if args.samples_ipa:
+                samples = extract_sample_inputs(args.samples_ipa, pathlib.Path(temp) / "inputs")
+            manifest = assemble(args.toolchain, args.key, dest, samples)
+        except (OSError, ValueError, RecursionError, zipfile.BadZipFile) as exc:
             print(f"prepare-selfhost: {exc}", file=sys.stderr)
             return 2
         dest.rename(args.out)

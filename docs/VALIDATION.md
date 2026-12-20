@@ -83,3 +83,9 @@
 ## Build 10 review batch
 - Fixed Actions run 50586483057: `test_resources` created case-only name pairs (`A`/`a`, `Dir`/`dir`, `Case/F`/`f`), impossible on macOS' case-insensitive APFS. Case-only collision tests now run only on case-sensitive volumes (probe in the test); unsafe-name, reserved-name and exact-duplicate coverage runs everywhere.
 - Host suite: 161 tests pass on Linux. **Not run:** macOS rerun of the fix, Foundation driver, preflight, device. New: `verify-ipa.py`, `verify-selfhost.py`, cache recovery, diagnostics (ObjC, uncompiled here).
+
+### Self-host integration follow-up
+- Manual preflight now includes the Python host regression suite; both logs are uploaded.
+- Filesystem-independent synthetic file/file, directory/directory and file/directory collision cases exercise the exact production comparator. Existing real-filesystem tests remain. Other Linux-only sanitizer flags are guarded.
+- Bootstrap sample payload verification and selective fixture extraction from the IPA are covered by host tests. The export validates the actual archive and framework with C parsers on macOS.
+- Link/package storage and memory diagnostics moved to their actual stages; Objective-C and device execution still require Apple validation.

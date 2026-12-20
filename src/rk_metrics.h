@@ -4,6 +4,7 @@
 #include <mach/task_info.h>
 #include <sys/resource.h>
 #include <stddef.h>
+#include <limits.h>
 #include <TargetConditionals.h>
 #if TARGET_OS_IOS
 #include <os/proc.h>
@@ -56,4 +57,17 @@ static NSDictionary *RKResourceDiagnostics(NSString *path,unsigned long long inp
     d[@"low_power_mode"]=@(NSProcessInfo.processInfo.lowPowerModeEnabled);
     d[@"thermal_state"]=@(NSProcessInfo.processInfo.thermalState);
     return d;
+}
+
+
+// Measure the files actually passed to ld, not only manifest-provided archives.
+static NSNumber *RKFileInputBytes(NSArray<NSString *> *paths){
+    unsigned long long total=0;
+    for(NSString *path in paths){
+        NSDictionary *attrs=[NSFileManager.defaultManager attributesOfItemAtPath:path error:NULL];
+        NSNumber *size=attrs[NSFileSize];
+        if(!size||![attrs[NSFileType] isEqual:NSFileTypeRegular]||size.unsignedLongLongValue>ULLONG_MAX-total)return nil;
+        total+=size.unsignedLongLongValue;
+    }
+    return @(total);
 }

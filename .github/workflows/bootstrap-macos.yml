@@ -23,7 +23,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Host regression tests (no LLVM build)
+        run: |
+          set -o pipefail
+          mkdir -p dist
+          python3 -m unittest discover -s tests -p 'test_*.py' -v 2>&1 | tee dist/host-tests.log
       - name: Apple SDK and Foundation checks (no LLVM build)
+        if: success()
         run: |
           set -o pipefail
           mkdir -p dist
@@ -32,7 +38,9 @@ jobs:
         if: always()
         with:
           name: RecompKit-macos-preflight
-          path: dist/preflight.log
+          path: |
+            dist/host-tests.log
+            dist/preflight.log
           if-no-files-found: warn
   bootstrap:
     if: inputs.mode == 'bootstrap'
@@ -84,6 +92,8 @@ jobs:
           mkdir -p dist
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           ./scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+      - name: Verify bootstrap fixture payload
+        run: python3 scripts/verify-ipa.py dist/RecompKit-0.8.0-build10-bootstrap.ipa --selfhost --bootstrap-fixtures
       - name: Detect newly staged prebuilt toolchain
         id: staged
         if: success()
@@ -114,11 +124,13 @@ jobs:
         run: |
           set -euo pipefail
           identity="$(bash scripts/bootstrap-macos.sh --identity)"
-          python3 scripts/prepare-selfhost.py "$RK_PREBUILT_ROOT/$identity" "$identity" dist/SelfHostProject
+          python3 scripts/prepare-selfhost.py "$RK_PREBUILT_ROOT/$identity" "$identity" dist/SelfHostProject --samples-ipa dist/RecompKit-0.8.0-build10-bootstrap.ipa
           xcrun --sdk macosx clang -I src tests/archive_driver.c src/rk_archive.c -o "$RUNNER_TEMP/rk-archive-check"
-          find dist/SelfHostProject/libs -name '*.a' -type f -print0 | while IFS= read -r -d '' archive; do
+          find dist/SelfHostProject -name '*.a' -type f -print0 | while IFS= read -r -d '' archive; do
             "$RUNNER_TEMP/rk-archive-check" "$archive" || exit 1
           done
+          xcrun --sdk macosx clang -I src tests/framework_check_driver.c src/rk_framework.c -o "$RUNNER_TEMP/rk-framework-check"
+          "$RUNNER_TEMP/rk-framework-check" framework dist/SelfHostProject/samples/project-framework/Vendor/RKFx.framework
       - uses: actions/upload-artifact@v4
         if: success() && inputs.export_selfhost
         with:

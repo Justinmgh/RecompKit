@@ -1,4 +1,5 @@
 #pragma once
+#include <string.h>
 // Included after main.m's serial invoke(), stage() and saveReport() helpers.
 static int RKWriteArchive(NSArray<NSString *> *objects,NSURL *output,NSDictionary **info){
     if(!objects.count||objects.count>512)return 9;
@@ -79,21 +80,6 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                 [libraries addObject:library.path];
             }
             report[@"static_libraries"]=libraryInfo;
-            unsigned long long total=0;
-            for(NSString *path in libraries){
-                NSNumber *size=nil;
-                [[NSURL fileURLWithPath:path] getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
-                total+=size.unsignedLongLongValue;
-            }
-            NSDictionary *diagnostics=RKResourceDiagnostics(project.path,total);
-            report[@"resource_diagnostics"]=diagnostics;
-            unsigned long long freeBytes=[diagnostics[@"disk_free_bytes"] unsignedLongLongValue];
-            // Link output, object cache growth and the IPA need space; stop before a mid-link failure.
-            if(diagnostics[@"disk_free_bytes"]&&freeBytes<(256ULL<<20)){
-                fprintf(stderr,"Only %llu MiB free storage; at least 256 MiB is required to link and package.\n",freeBytes>>20);return 11;
-            }
-            if(total>(512ULL<<20)||(diagnostics[@"disk_free_bytes"]&&freeBytes<(1ULL<<30)))
-                fprintf(stderr,"Warning: %llu MiB of static link input and %llu MiB free storage; the link may be slow or fail under memory pressure.\n",total>>20,freeBytes>>20);
             return 0;
         });
         NSMutableDictionary<NSString *,NSString *> *objectBySource=[NSMutableDictionary dictionary];
@@ -248,16 +234,31 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                                       @"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o",binary.path] mutableCopy];
             [args addObjectsFromArray:objects];
             [args addObjectsFromArray:builtLibraries];
+            NSMutableArray<NSString *> *linkInputs=[objects mutableCopy];
+            [linkInputs addObjectsFromArray:builtLibraries];
             for(NSString *relative in embeddedFrameworks){
                 NSURL *dir=RKProjectChild(project,relative,YES);
                 NSString *stem=[relative.lastPathComponent stringByDeletingPathExtension];
                 NSURL *dylib=dir?[dir URLByAppendingPathComponent:stem]:nil;
                 if(!dylib)return 10;
                 [args addObject:dylib.path];
+                [linkInputs addObject:dylib.path];
             }
             if(embeddedFrameworks.count)[args addObjectsFromArray:@[@"-rpath",@"@executable_path/Frameworks"]];
             for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
             [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
+            NSNumber *inputBytes=RKFileInputBytes(linkInputs);
+            if(!inputBytes){fprintf(stderr,"Cannot measure link inputs.\n");return 11;}
+            NSDictionary *diagnostics=RKResourceDiagnostics(work.path,inputBytes.unsignedLongLongValue);
+            report[@"resource_diagnostics"]=diagnostics;
+            unsigned long long freeBytes=[diagnostics[@"disk_free_bytes"] unsignedLongLongValue];
+            if(diagnostics[@"disk_free_bytes"]&&freeBytes<(256ULL<<20)){
+                fprintf(stderr,"Only %llu MiB free on link output volume; at least 256 MiB is required.\n",freeBytes>>20);return 11;
+            }
+            if(inputBytes.unsignedLongLongValue>(512ULL<<20))
+                fprintf(stderr,"Warning: %llu MiB link inputs; memory pressure may cause failure.\n",inputBytes.unsignedLongLongValue>>20);
+            if(diagnostics[@"disk_free_bytes"]&&freeBytes<(1ULL<<30))
+                fprintf(stderr,"Warning: less than 1 GiB free on link output volume.\n");
             return invoke(args,YES);
         });
         if(!rc)rc=stage(@"Validate project executable",report,reportURL,^int{
@@ -321,6 +322,19 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             }
             report[@"resource_files"]=@(foundCount);report[@"resource_bytes"]=@(foundBytes);
             report[@"framework_files"]=@(fwCount);report[@"framework_bytes"]=@(fwBytes);
+            // rk_zip_store writes uncompressed data. Budget payload plus local/central ZIP
+            // headers and names, and leave a small margin on the actual IPA output volume.
+            NSNumber *baseBytes=RKFileInputBytes(@[binary.path,plist.path]);
+            unsigned long long required=baseBytes.unsignedLongLongValue+foundBytes+fwBytes+(1ULL<<20);
+            for(size_t i=0;i<foundCount+fwCount+2;i++)required+=76+2*strlen(entries[i].name);
+            NSNumber *freeSpace=RKFreeDisk(root.path);
+            NSMutableDictionary *packageDiagnostics=[@{@"required_estimated_bytes":@(required)} mutableCopy];
+            if(freeSpace)packageDiagnostics[@"disk_free_bytes"]=freeSpace;
+            report[@"package_resource_diagnostics"]=packageDiagnostics;
+            if(!baseBytes||(freeSpace&&freeSpace.unsignedLongLongValue<required)){
+                fprintf(stderr,"Cannot measure package inputs or insufficient free space on IPA output volume.\n");
+                free(entries);rk_resources_free(found,foundCount);rk_resources_free(fwFound,fwCount);return 11;
+            }
             int zipRc=rk_zip_store(temp.fileSystemRepresentation,entries,foundCount+fwCount+2);
             free(entries);rk_resources_free(found,foundCount);rk_resources_free(fwFound,fwCount);
             if(zipRc){[fm removeItemAtURL:temp error:NULL];return 8;}

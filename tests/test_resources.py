@@ -51,6 +51,11 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(self.run_('Dir','dir').returncode,3)
         (self.r/'file').touch();(self.r/'File').mkdir();(self.r/'File/child').touch()
         self.assertEqual(self.run_('file','File').returncode,3)
+    def test_synthetic_collision_pairs_on_every_filesystem(self):
+        exe=pathlib.Path(self.t.name)/'name-check'
+        subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',
+                        str(ROOT/'tests/resource_names_driver.c'),'-o',str(exe)],check=True)
+        subprocess.run([str(exe)],check=True)
     def test_resource_zip_roundtrip(self):
         env=dict(os.environ,ASAN_OPTIONS="detect_leaks=0:halt_on_error=1",UBSAN_OPTIONS="halt_on_error=1",RK_TEST_ZIP=str(self.r/'out.ipa'))
         result=subprocess.run([str(self.exe),str(self.r),'Info.plist,App','Assets','x.json'],capture_output=True,env=env)

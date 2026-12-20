@@ -10,7 +10,9 @@ def macho(filetype):
     return struct.pack("<IiiII", 0xFEEDFACF, 0x0100000C, 0, filetype, 0) + b"\0" * 32
 
 
-PLIST = dict(CFBundleExecutable="App", MinimumOSVersion="16.0", CFBundleSupportedPlatforms=["iPhoneOS"], UIFileSharingEnabled=True)
+PLIST = dict(CFBundleExecutable="App", MinimumOSVersion="16.0", CFBundleSupportedPlatforms=["iPhoneOS"], UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
+             UIDeviceFamily=[1, 2], UILaunchScreen={}, UISupportedInterfaceOrientations__ipad=[])
+PLIST["UISupportedInterfaceOrientations~ipad"] = PLIST.pop("UISupportedInterfaceOrientations__ipad")
 
 
 class IPATests(unittest.TestCase):
@@ -32,6 +34,18 @@ class IPATests(unittest.TestCase):
                         "Payload/App.app/LICENSE-ios-compiler.txt": b"l", "Payload/App.app/LICENSE-RecompKit.txt": b"l",
                         "Payload/App.app/toolchain/lib/clang/22/include/arm_neon.h": b"h"})
         self.assertEqual(vi.verify(p, ["Fx"], ["Assets"], True), [])
+
+    def test_bootstrap_fixture_payload(self):
+        names = ("fixtures/main.m", "project-example/recompkit.json",
+                 "project-resources/recompkit.json", "project-resources/Assets/sub/message.txt",
+                 "project-framework/recompkit.json", "project-library/libs/libfactor.a",
+                 "project-framework/Vendor/RKFx.framework/Info.plist")
+        entries = {"Payload/App.app/" + n: b"x" for n in names}
+        dylib = "Payload/App.app/project-framework/Vendor/RKFx.framework/RKFx"
+        entries[dylib] = macho(6)
+        self.assertEqual(vi.verify(self.build(entries), bootstrap_fixtures=True), [])
+        entries[dylib] = macho(2)
+        self.assertTrue(vi.verify(self.build(entries), bootstrap_fixtures=True))
 
     def test_rejections(self):
         self.assertTrue(vi.verify(self.build({"Payload/App.app/App": macho(6)})))

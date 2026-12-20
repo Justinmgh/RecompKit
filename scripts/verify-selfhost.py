@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify an exported self-host project: lock hashes, manifest references, archives, no links."""
-import hashlib, json, pathlib, sys
+import hashlib, json, pathlib, re, sys
 
 REQUIRED_LICENSES = ("LICENSE-RecompKit.txt", "LICENSE-ios-compiler.txt", "LICENSE-LLVM.txt")
 FLAGS_MIN_FRAMEWORKS = {"UIKit", "Foundation", "UniformTypeIdentifiers", "CoreFoundation", "Security"}
@@ -32,28 +32,39 @@ def verify(root):
             problems.append(f"symlink: {p.relative_to(root)}")
         elif p.is_file():
             actual[p.relative_to(root).as_posix()] = p
+    if not {"selfhost.lock.json", "recompkit.json"} <= actual.keys():
+        return problems + ["lock or manifest is missing or not a regular file"]
     try:
-        lock = json.loads((root / "selfhost.lock.json").read_text())
-        manifest = json.loads((root / "recompkit.json").read_text())
+        lock = json.loads(actual["selfhost.lock.json"].read_text())
+        manifest = json.loads(actual["recompkit.json"].read_text())
     except (OSError, ValueError) as exc:
         return problems + [f"unreadable lock or manifest: {exc}"]
-    files = lock.get("files", {})
+    if not isinstance(lock, dict) or not isinstance(manifest, dict):
+        return problems + ["invalid lock or manifest object"]
+    files = lock.get("files")
+    if not isinstance(files, dict) or not isinstance(lock.get("toolchain_key"), str) or not re.fullmatch(r"[0-9a-f]{64}", lock["toolchain_key"]):
+        return problems + ["invalid lock schema or toolchain identity"]
+    for field in ("sources", "include_dirs", "static_libraries", "resources", "frameworks"):
+        values = manifest.get(field)
+        if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+            return problems + [f"invalid manifest field: {field}"]
     for name, digest in files.items():
         if name not in actual:
             problems.append(f"missing: {name}")
         elif sha(actual[name]) != digest:
             problems.append(f"hash mismatch: {name}")
     for name in actual:
-        if name not in files and name not in ("selfhost.lock.json", "recompkit.json"):
+        if name not in files and name != "selfhost.lock.json":
             problems.append(f"unlocked file: {name}")
-    if "recompkit.json" in files and files["recompkit.json"] != sha(root / "recompkit.json"):
-        problems.append("hash mismatch: recompkit.json")
     if manifest.get("schema") != 2 or manifest.get("product_type", "app") != "app":
         problems.append("manifest must be a schema 2 app")
     if not FLAGS_MIN_FRAMEWORKS <= set(manifest.get("frameworks", [])):
         problems.append("manifest lacks required system frameworks")
     if manifest.get("file_sharing") is not True:
         problems.append("file_sharing must be true so the app appears in Files")
+    for directory in manifest["include_dirs"]:
+        if not any(n.startswith(directory + "/") for n in actual):
+            problems.append(f"manifest include directory missing: {directory}")
     for source in manifest.get("sources", []):
         if source not in actual:
             problems.append(f"manifest source missing: {source}")
