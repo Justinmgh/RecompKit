@@ -10,4 +10,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s tests -p "test_*.py" -v
-      - run: bash -n scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh
+      - run: for script in scripts/bootstrap-linux.sh scripts/bootstrap-macos.sh scripts/package-linux.sh scripts/preflight-macos.sh scripts/test-project-macos.sh; do bash -n "$script" || exit $?; done

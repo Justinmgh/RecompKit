@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="$(realpath "${1:?Usage: bootstrap-linux.sh /path/to/iPhoneOS.sdk}")"
 WORK="${RK_WORK_DIR:-$ROOT/.work}"
-PIN=68c641b8a7463012ed04e6ca486a3bbdf10d23e9
+PIN="$(cat "$ROOT/scripts/ios-compiler-pin.txt")"
+[[ "$PIN" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid ios-compiler pin" >&2; exit 2; }
 for tool in git python3 clang clang++ llvm-ar cmake ninja ld64.lld lld curl tar make; do
   command -v "$tool" >/dev/null || { echo "Missing tool: $tool" >&2; exit 2; }
 done
