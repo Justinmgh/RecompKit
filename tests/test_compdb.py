@@ -13,6 +13,32 @@ class ConverterTests(unittest.TestCase):
         args=dict(root=self.root,entries=self.entries,name='Example',bundle_id='dev.test.example',frameworks=['UIKit'],libraries=[])
         args.update(overrides)
         return mod.convert(**args)
+    def audit(self, **overrides):
+        args=dict(root=self.root,entries=self.entries,name='Example',bundle_id='dev.test.example',frameworks=['UIKit'],libraries=[])
+        args.update(overrides)
+        return mod.audit(**args)
+    def test_audit_collects_multiple_command_failures(self):
+        self.entries[0]['arguments'].append('-fplugin=foo')
+        self.entries[1]['arguments'].append('-std=gnu++20')
+        result=self.audit()
+        self.assertFalse(result['compatible']);self.assertFalse(result['project_checked'])
+        self.assertEqual([x['command'] for x in result['command_blockers']],[1,2])
+    def test_audit_checks_project_settings_and_exclusions(self):
+        self.entries[1]['arguments'].append('-O3')
+        result=self.audit()
+        self.assertEqual(result['supported_commands'],2);self.assertFalse(result['compatible'])
+        self.assertTrue(result['project_checked']);self.assertIn('differ',result['project_error'])
+        result=self.audit(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.assertTrue(result['compatible'])
+        result=self.audit(exclude=['*.cpp']);self.assertTrue(result['compatible']);self.assertEqual(result['excluded_commands'],1)
+    def test_audit_malformed_command_and_cli(self):
+        self.entries.append(None)
+        db=self.root/'compile_commands.json';db.write_text(json.dumps(self.entries))
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(db),'--name','Example','--bundle-id','dev.test.example','--audit'],capture_output=True)
+        self.assertEqual(result.returncode,2,result.stderr)
+        data=json.loads(result.stdout);self.assertEqual(data['supported_commands'],2)
+        self.assertIsNone(data['command_blockers'][0]['file']);self.assertFalse(data['compatible'])
+
     def test_supported(self):
         d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
     def test_reject_raw_flag(self):
