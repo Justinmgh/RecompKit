@@ -1,5 +1,6 @@
 #import "rk_project.h"
 #include "rk_resources.h"
+#include "rk_framework.h"
 #include <stdlib.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -119,6 +120,37 @@ static NSDictionary *Reject(NSString **diagnostic, NSString *reason) {
     if (diagnostic) *diagnostic=reason;
     return nil;
 }
+NSString *RKValidateEmbeddedFrameworks(NSURL *root, NSArray<NSString *> *relative, NSDictionary **details) {
+    NSMutableDictionary *info=[NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *stems=[NSMutableArray array];
+    NSMutableArray<NSArray *> *dependencies=[NSMutableArray array];
+    for(NSString *path in relative){
+        NSURL *dir=RKProjectChild(root,path,YES);
+        NSString *stem=[path.lastPathComponent stringByDeletingPathExtension];
+        if(!dir||![path.pathExtension isEqualToString:@"framework"]||[stems containsObject:stem])
+            return [NSString stringWithFormat:@"Invalid, linked, missing or duplicate embedded framework: %@",path];
+        rk_dylib_info dylib;
+        int rc=rk_framework_check(dir.fileSystemRepresentation,&dylib);
+        static NSString *const reasons[]={@"unreadable or malformed framework layout",@"not a thin arm64 iOS dylib (fat, executable or other architecture)",@"not built for the iOS device platform",@"requires a newer iOS than 16.0",@"malformed Mach-O",@"missing or wrong install name (expected @rpath/<Name>.framework/<Name>)",@"too many dependent libraries"};
+        if(rc)return [NSString stringWithFormat:@"%@: %@.",path,rc>=1&&rc<=7?reasons[rc-1<0?0:rc-1]:@"invalid"];
+        NSData *data=[NSData dataWithContentsOfURL:[dir URLByAppendingPathComponent:@"Info.plist"] options:0 error:NULL];
+        id plist=data?[NSPropertyListSerialization propertyListWithData:data options:NSPropertyListImmutable format:NULL error:NULL]:nil;
+        if(![plist isKindOfClass:NSDictionary.class]||![plist[@"CFBundleExecutable"] isEqual:stem]||![plist[@"CFBundlePackageType"] isEqual:@"FMWK"])
+            return [NSString stringWithFormat:@"%@: Info.plist must be a plist with CFBundleExecutable=%@ and CFBundlePackageType=FMWK.",path,stem];
+        NSMutableArray *deps=[NSMutableArray array];
+        for(unsigned i=0;i<dylib.dep_count;i++)[deps addObject:@(dylib.deps[i])];
+        [stems addObject:stem];[dependencies addObject:deps];
+        info[stem]=@{@"path":path,@"install_name":@(dylib.install_name),@"minos":@(dylib.minos),@"signed":@(dylib.has_signature!=0),@"dependencies":deps};
+    }
+    const char *names[16];
+    if(stems.count>16)return @"Too many embedded frameworks.";
+    for(NSUInteger i=0;i<stems.count;i++)names[i]=stems[i].UTF8String;
+    for(NSUInteger i=0;i<stems.count;i++)for(NSString *dep in dependencies[i])
+        if(!rk_framework_dep_ok(dep.UTF8String,names,stems.count))
+            return [NSString stringWithFormat:@"%@ depends on %@, which is neither a system library nor another embedded framework. Add that framework or use a static build.",stems[i],dep];
+    if(details)*details=info;
+    return nil;
+}
 NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     if (diagnostic) *diagnostic=nil;
     NSURL *url=RKProjectChild(root,@"recompkit.json",NO);
@@ -130,7 +162,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
@@ -218,14 +250,23 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     if(resources.count){
         const char *relative[64];
         for(NSUInteger i=0;i<resources.count;i++)relative[i]=[resources[i] UTF8String];
-        const char *reserved[]={"Info.plist",[d[@"name"] UTF8String],"_CodeSignature","embedded.mobileprovision","SC_Info"};
+        const char *reserved[]={"Info.plist",[d[@"name"] UTF8String],"_CodeSignature","embedded.mobileprovision","SC_Info","Frameworks"};
         rk_resource *found=NULL;size_t foundCount=0;
-        int rc=rk_resources_collect(root.fileSystemRepresentation,relative,resources.count,reserved,5,&found,&foundCount,NULL);
+        int rc=rk_resources_collect(root.fileSystemRepresentation,relative,resources.count,reserved,6,&found,&foundCount,NULL);
         rk_resources_free(found,foundCount);
         if(rc)return Reject(diagnostic,@"Resources contain unsafe names, links, collisions or exceed limits.");
     }
+    NSArray *embedded=d[@"embedded_frameworks"]?:@[];
+    if(d[@"embedded_frameworks"]&&(!v2||archive))return Reject(diagnostic,@"embedded_frameworks require an app manifest with schema 2.");
+    if(![embedded isKindOfClass:NSArray.class]||embedded.count>16)
+        return Reject(diagnostic,@"embedded_frameworks must list up to 16 relative <Name>.framework directories.");
+    for(id item in embedded)if(!Relative(item))return Reject(diagnostic,@"Invalid embedded framework path.");
+    if(embedded.count){
+        NSString *why=RKValidateEmbeddedFrameworks(root,embedded,NULL);
+        if(why)return Reject(diagnostic,why);
+    }
     return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];

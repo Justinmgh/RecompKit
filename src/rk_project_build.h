@@ -220,11 +220,27 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             return candidate;
         }
         NSURL *binary=[work URLByAppendingPathComponent:name];
+        NSArray<NSString *> *embeddedFrameworks=manifest[@"embedded_frameworks"]?:@[];
+        if(!rc&&embeddedFrameworks.count)rc=stage(@"Validate embedded frameworks",report,reportURL,^int{
+            NSDictionary *details=nil;
+            NSString *why=RKValidateEmbeddedFrameworks(project,embeddedFrameworks,&details);
+            if(why){fprintf(stderr,"%s\n",why.UTF8String);return 10;}
+            report[@"embedded_frameworks"]=details;
+            return 0;
+        });
         if(!rc)rc=stage(@"Link project ARM64 executable",report,reportURL,^int{
             NSMutableArray *args=[@[@"ld",@"-arch",@"arm64",@"-platform_version",@"ios",@"16.0",sdkVersion,
                                       @"-syslibroot",sdk.path,@"-adhoc_codesign",@"-o",binary.path] mutableCopy];
             [args addObjectsFromArray:objects];
             [args addObjectsFromArray:builtLibraries];
+            for(NSString *relative in embeddedFrameworks){
+                NSURL *dir=RKProjectChild(project,relative,YES);
+                NSString *stem=[relative.lastPathComponent stringByDeletingPathExtension];
+                NSURL *dylib=dir?[dir URLByAppendingPathComponent:stem]:nil;
+                if(!dylib)return 10;
+                [args addObject:dylib.path];
+            }
+            if(embeddedFrameworks.count)[args addObjectsFromArray:@[@"-rpath",@"@executable_path/Frameworks"]];
             for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
             [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
             return invoke(args,YES);
@@ -253,23 +269,43 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             const char **relative=calloc(resourcePaths.count+1,sizeof(*relative));
             if(!relative)return 8;
             for(NSUInteger i=0;i<resourcePaths.count;i++)relative[i]=[resourcePaths[i] UTF8String];
-            const char *reserved[]={"Info.plist",name.UTF8String,"_CodeSignature","embedded.mobileprovision","SC_Info"};
+            const char *reserved[]={"Info.plist",name.UTF8String,"_CodeSignature","embedded.mobileprovision","SC_Info","Frameworks"};
             rk_resource *found=NULL;size_t foundCount=0;unsigned long long foundBytes=0;
-            int resourceRc=rk_resources_collect(project.fileSystemRepresentation,relative,resourcePaths.count,reserved,5,&found,&foundCount,&foundBytes);
+            int resourceRc=rk_resources_collect(project.fileSystemRepresentation,relative,resourcePaths.count,reserved,6,&found,&foundCount,&foundBytes);
             free(relative);
             if(resourceRc){fprintf(stderr,"Resources rejected: unsafe, linked, reserved, duplicate or over-limit entries.\n");return 8;}
+            rk_resource *fwFound=NULL;size_t fwCount=0;unsigned long long fwBytes=0;
+            if(embeddedFrameworks.count){
+                const char **fwRelative=calloc(embeddedFrameworks.count,sizeof(*fwRelative));
+                if(!fwRelative){rk_resources_free(found,foundCount);return 8;}
+                for(NSUInteger i=0;i<embeddedFrameworks.count;i++)fwRelative[i]=[embeddedFrameworks[i] UTF8String];
+                int fwRc=rk_resources_collect(project.fileSystemRepresentation,fwRelative,embeddedFrameworks.count,NULL,0,&fwFound,&fwCount,&fwBytes);
+                free(fwRelative);
+                if(fwRc){rk_resources_free(found,foundCount);fprintf(stderr,"Embedded framework files rejected (links, unsafe names or over limits).\n");return 8;}
+            }
             __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *entryNames=[NSMutableArray arrayWithObjects:execEntry,plistEntry,nil];
-            rk_zip_entry *entries=calloc(foundCount+2,sizeof(*entries));
-            if(!entries){rk_resources_free(found,foundCount);return 8;}
+            rk_zip_entry *entries=calloc(foundCount+fwCount+2,sizeof(*entries));
+            if(!entries){rk_resources_free(found,foundCount);rk_resources_free(fwFound,fwCount);return 8;}
             entries[0]=(rk_zip_entry){execEntry.UTF8String,binary.fileSystemRepresentation};
             entries[1]=(rk_zip_entry){plistEntry.UTF8String,plist.fileSystemRepresentation};
             for(size_t i=0;i<foundCount;i++){
                 [entryNames addObject:[baseName stringByAppendingString:[NSString stringWithUTF8String:found[i].name]]];
                 entries[i+2]=(rk_zip_entry){entryNames.lastObject.UTF8String,found[i].path};
             }
+            // Framework files keep their project-relative layout under <App>.app/Frameworks/<Name>.framework/.
+            for(size_t i=0;i<fwCount;i++){
+                NSString *file=[NSString stringWithUTF8String:fwFound[i].name],*mapped=nil;
+                for(NSString *fw in embeddedFrameworks)if([file hasPrefix:[fw stringByAppendingString:@"/"]]){
+                    mapped=[@"Frameworks/" stringByAppendingString:[fw.lastPathComponent stringByAppendingString:[file substringFromIndex:fw.length]]];break;
+                }
+                if(!mapped){free(entries);rk_resources_free(found,foundCount);rk_resources_free(fwFound,fwCount);return 8;}
+                [entryNames addObject:[baseName stringByAppendingString:mapped]];
+                entries[foundCount+2+i]=(rk_zip_entry){entryNames.lastObject.UTF8String,fwFound[i].path};
+            }
             report[@"resource_files"]=@(foundCount);report[@"resource_bytes"]=@(foundBytes);
-            int zipRc=rk_zip_store(temp.fileSystemRepresentation,entries,foundCount+2);
-            free(entries);rk_resources_free(found,foundCount);
+            report[@"framework_files"]=@(fwCount);report[@"framework_bytes"]=@(fwBytes);
+            int zipRc=rk_zip_store(temp.fileSystemRepresentation,entries,foundCount+fwCount+2);
+            free(entries);rk_resources_free(found,foundCount);rk_resources_free(fwFound,fwCount);
             if(zipRc){[fm removeItemAtURL:temp error:NULL];return 8;}
             NSString *hash=RKFileSHA256(temp);
             if(!hash||![fm moveItemAtURL:temp toURL:candidate error:NULL]){
