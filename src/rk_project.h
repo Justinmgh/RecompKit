@@ -20,5 +20,12 @@ BOOL RKPrepareObjectCache(NSURL *cache, NSUInteger *removed);
 NSDictionary *RKObjectCacheStats(NSURL *cache);
 BOOL RKClearObjectCache(NSURL *cache);
 BOOL RKStoreObjectEvictingWithBudget(NSURL *cache, NSString *key, NSURL *object, unsigned long long budget);
+// A single serial build owns one index; no concurrent writers or external edits.
+@interface RKObjectCacheSession : NSObject
++ (instancetype)openCache:(NSURL *)cache budget:(unsigned long long)budget evict:(BOOL)evict recoverPending:(BOOL)recover removed:(NSUInteger *)removed;
+- (BOOL)restoreKey:(NSString *)key to:(NSURL *)destination;
+- (BOOL)storeKey:(NSString *)key object:(NSURL *)object;
+- (NSDictionary *)stats;
+@end
 BOOL RKInstallBundledProject(NSURL *projects, NSURL *fixtures, NSString *folder, NSString **diagnostic);
 BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
