@@ -210,6 +210,41 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     serialize_manifest(data)
     return data
 
+def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False):
+    """Collect first blocker per command, then check full-project settings if possible.
+
+    This is read-only diagnostics, not a way to relax the strict converter.
+    Link dependencies, generated inputs and packaging still need a separate inventory.
+    """
+    root=pathlib.Path(root).resolve(strict=True)
+    if not isinstance(entries,list):raise ValueError('compile database must be a list of objects')
+    if len(entries)>8192:raise ValueError('audit supports up to 8192 compile commands')
+    blockers=[];supported=0;skipped=0
+    for number,entry in enumerate(entries,1):
+        try:
+            if not isinstance(entry,dict) or not isinstance(entry.get('directory'),str) or not isinstance(entry.get('file'),str):
+                raise ValueError('each command needs string directory and file')
+            directory=pathlib.Path(entry['directory'])
+            if not directory.is_absolute():raise ValueError('command directory must be absolute')
+            source=relative(root,directory,entry['file'])
+            if any(fnmatch.fnmatchcase(source,pattern) for pattern in exclude):
+                skipped+=1;continue
+            # Use precisely the production checker for individual commands. Target
+            # assignment and link inputs are checked by the full conversion below.
+            convert(root,[entry],name,bundle_id,[],[])
+            supported+=1
+        except (OSError,ValueError,TypeError,KeyError) as e:
+            blockers.append(dict(command=number,file=entry.get('file') if isinstance(entry,dict) and isinstance(entry.get('file'),str) else None,error=str(e)))
+    project_error=None;notes=[]
+    if not blockers:
+        try:
+            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings)
+        except (OSError,ValueError,TypeError,KeyError) as e:
+            project_error=str(e)
+    return dict(schema=1,commands=len(entries),supported_commands=supported,excluded_commands=skipped,
+                command_blockers=blockers,project_checked=not blockers,project_error=project_error,
+                compatible=not blockers and project_error is None,notes=notes)
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project_root',type=pathlib.Path)
@@ -223,6 +258,7 @@ def main():
     parser.add_argument('--library-target',action='append',default=[],metavar='NAME=GLOB',help='ordered source archive target; patterns must be disjoint')
     parser.add_argument('--product-type',choices=['app','static_library'],default='app')
     parser.add_argument('--per-target-settings',action='store_true',help='emit manifest schema 2 with optimization/include/define overrides per --library-target')
+    parser.add_argument('--audit',action='store_true',help='report first blocker per command and full-project compatibility; no manifest is emitted')
     args=parser.parse_args()
     try:
         database=args.compile_database
@@ -231,6 +267,10 @@ def main():
             raw=f.read(MAX_DATABASE_BYTES+1)
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
+        if args.audit:
+            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings)
+            sys.stdout.write(json.dumps(result,indent=2,ensure_ascii=True)+'\n')
+            return 0 if result['compatible'] else 2
         notes=[]
         data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings)
         for note in notes:print(f'note: {note}',file=sys.stderr)
