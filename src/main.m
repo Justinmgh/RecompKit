@@ -21,14 +21,19 @@
 
 // The only cross-thread control; never interrupt Clang or LLD mid-invocation.
 static atomic_bool RKStopRequested;
+// Defensive gate: the upstream compiler/linker remains strictly serial.
+static pthread_mutex_t RKCompilerGate=PTHREAD_MUTEX_INITIALIZER;
 
 static int invoke(NSArray<NSString *> *args, BOOL link) {
     size_t n=args.count;
     const char **argv=calloc(n+1,sizeof(char*));
     if(!argv)return 126;
     for(NSUInteger i=0;i<n;i++)argv[i]=[args[i] UTF8String];
-    int status=link?ioscc_ld((int)n,argv):ioscc_cc((int)n,argv);
-    free(argv);return status;
+    if(pthread_mutex_lock(&RKCompilerGate)!=0){free(argv);return 126;}
+    int status=126;
+    @try { status=link?ioscc_ld((int)n,argv):ioscc_cc((int)n,argv); }
+    @finally { pthread_mutex_unlock(&RKCompilerGate);free(argv); }
+    return status;
 }
 static NSString *digest(NSString *path) {
     FILE *f=fopen(path.fileSystemRepresentation,"rb");if(!f)return nil;
@@ -148,7 +153,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.localSDKButton=[self button:@"1. Load SDK from RecompKit folder" action:@selector(loadLocalSDK)];
     self.selectButton=[self button:@"Browse SDK folder (optional)" action:@selector(pick)];
     self.projectButton=[self button:@"2. Projects" action:@selector(pickProject)];
-    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Cache" style:UIBarButtonItemStylePlain target:self action:@selector(showCache)];
+    self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Storage" style:UIBarButtonItemStylePlain target:self action:@selector(showCache)];
     self.statusLabel=[UILabel new];self.statusLabel.text=@"Load an SDK to build.";self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.numberOfLines=2;
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stageChanged:) name:@"RKBuildStage" object:nil];
     self.buildButton=[self button:@"Run compiler self-test" action:@selector(start)];
@@ -230,7 +235,12 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     NSURL *cache=RKObjectCacheURL();NSDictionary *stats=RKObjectCacheStats(cache);
     NSString *message=[stats[@"available"] boolValue]?[NSString stringWithFormat:@"%@ of 512 MiB object data • %@ entries. Clearing removes only compiled objects, not the SDK or projects.",
         [NSByteCountFormatter stringFromByteCount:[stats[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],stats[@"entries"]]:@"Cache statistics unavailable.";
-    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Object cache" message:message preferredStyle:UIAlertControllerStyleAlert];
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *builds=RKProjectChild(documents,@"Builds",YES);
+    NSString *protectedName=(self.lastReport?:self.ipa).URLByDeletingLastPathComponent.lastPathComponent;
+    NSArray *old=RKOldBuildFolders(builds,3,protectedName);
+    if(old.count)message=[message stringByAppendingFormat:@"\n\n%lu older finished build folders can be deleted (outputs and diagnostics). Keeps the newest three finished runs, the current result and all interrupted runs. Export wanted builds first.",(unsigned long)old.count];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Storage" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
     __weak RKController *weakSelf=self;
     [a addAction:[UIAlertAction actionWithTitle:@"Clear compiled objects" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
@@ -238,6 +248,14 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         if(!controller||controller.busy)return;
         BOOL ok=RKClearObjectCache(cache);
         [controller append:ok?@"Object cache cleared.":@"Could not clear all cache entries."];
+    }]];
+    if(old.count)[a addAction:[UIAlertAction actionWithTitle:@"Delete older finished builds" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+        RKController *controller=weakSelf;
+        if(!controller||controller.busy)return;
+        NSArray *eligible=RKOldBuildFolders(builds,3,protectedName);
+        NSUInteger deleted=0;
+        for(NSString *name in old)if([eligible containsObject:name]&&RKDeleteFinishedBuildFolder(builds,name))deleted++;
+        [controller append:[NSString stringWithFormat:@"Deleted %lu of %lu selected old build folders. SDK, projects and compiler cache unchanged.",(unsigned long)deleted,(unsigned long)old.count]];
     }]];
     [self presentViewController:a animated:YES completion:nil];
 }
