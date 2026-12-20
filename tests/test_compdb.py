@@ -49,6 +49,8 @@ class ConverterTests(unittest.TestCase):
                 self.convert(resources=[bad])
         with self.assertRaises(ValueError):self.convert(resources=['Assets','Assets'])
         self.assertFalse(self.audit(resources=['missing'])['compatible'])
+        (self.root/'Frameworks').mkdir()
+        with self.assertRaisesRegex(ValueError,'reserved resource name'):self.convert(resources=['Frameworks'])
     def test_supported(self):
         d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
     def test_reject_raw_flag(self):
@@ -160,25 +162,72 @@ class ConverterTests(unittest.TestCase):
     def test_reject_gnu_response_and_unknown_warning_forms(self):
         for flag in ('-std=gnu17','@rsp','-Wl,-x','-Xclang','-W','-w1'):
             with self.subTest(flag=flag):
-                self.setUp();self.entries[0]['arguments'].append(flag)
-                if flag=='-std=gnu17':self.entries[0]['arguments'][3]=flag
-                with self.assertRaises(ValueError):self.convert()
+                entry=self.entries[0];original=entry['arguments'][:]
+                try:
+                    if flag=='-std=gnu17':entry['arguments'][3]=flag
+                    else:entry['arguments'].append(flag)
+                    with self.assertRaises(ValueError):self.convert()
+                finally:entry['arguments']=original
     def test_response_files(self):
         (self.root/'flags.rsp').write_text('-Iinc "-DNAME=a b"\n')
         for e in self.entries:e['arguments'].append('@flags.rsp')
         d=self.convert()
-        self.assertEqual(d['defines']['NAME'],'a b')
-        outside=pathlib.Path(self.temp.name+'-out.rsp');outside.write_text('-DX=1')
-        nested=self.root/'n.rsp';nested.write_text('@flags.rsp')
-        big=self.root/'big.rsp';big.write_text('-DX=1 '*200000)
-        for name in (str(outside),'n.rsp','big.rsp','missing.rsp'):
-            with self.subTest(name=name):
-                self.setUp();self.entries[0]['arguments'].append('@'+name)
-                with self.assertRaises(ValueError):self.convert()
-        (self.root/'link.rsp').symlink_to(outside)
-        self.setUp();self.entries[0]['arguments'].append('@link.rsp')
-        with self.assertRaises(ValueError):self.convert()
-        outside.unlink()
+        self.assertEqual(d['defines'],{'VALUE':'7','NAME':'a b'})
+        self.assertEqual(d['include_dirs'],['inc','inc'])
+        self.assertTrue(self.audit()['compatible'])
+    def test_response_flags_on_one_target_only(self):
+        (self.root/'flags.rsp').write_text('-DONLY_A=1 -O3')
+        self.entries[0]['arguments'].append('@flags.rsp')
+        with self.assertRaisesRegex(ValueError,'per-file'):self.convert()
+        opts=dict(library_targets=['A=a.c'],per_target_settings=True)
+        d=self.convert(**opts)
+        self.assertEqual(d['sources'],['b.cpp'])
+        self.assertEqual(d['defines'],{'VALUE':'7'})
+        self.assertEqual(d['optimization'],'2')
+        self.assertEqual(d['library_targets'],[dict(name='A',sources=['a.c'],optimization='3',defines={'ONLY_A':'1'})])
+        self.assertTrue(self.audit(**opts)['compatible'])
+    def test_response_missing_cli_and_audit(self):
+        self.entries[0]['arguments'].append('@rsp')
+        with self.assertRaisesRegex(ValueError,'cannot read response file @rsp'):self.convert()
+        audit=self.audit()
+        self.assertEqual(audit['supported_commands'],1)
+        self.assertEqual(audit['command_blockers'][0]['file'],'a.c')
+        self.assertIn('response file @rsp',audit['command_blockers'][0]['error'])
+        db=self.root/'compile_commands.json';db.write_text(json.dumps(self.entries))
+        r=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(db),'--name','Example','--bundle-id','dev.test.example'],capture_output=True)
+        self.assertEqual(r.returncode,2)
+        self.assertEqual(r.stdout,b'')
+        self.assertIn(b'response file @rsp',r.stderr)
+        self.assertNotIn(b'Traceback',r.stderr)
+    def test_invalid_response_files(self):
+        (self.root/'flags.rsp').write_text('-DX=1')
+        (self.root/'n.rsp').write_text('@flags.rsp')
+        (self.root/'big.rsp').write_bytes(b' '*((1<<20)+1))
+        (self.root/'many.rsp').write_text('-Wall '*4096)
+        (self.root/'quote.rsp').write_text('"')
+        (self.root/'encoding.rsp').write_bytes(b'\xff')
+        (self.root/'dir.rsp').mkdir()
+        (self.root/'link.rsp').symlink_to('flags.rsp')
+        (self.root/'alias').symlink_to('inc',target_is_directory=True)
+        with tempfile.TemporaryDirectory() as external:
+            outside=pathlib.Path(external)/'out.rsp';outside.write_text('-DX=1')
+            (self.root/'external.rsp').symlink_to(outside)
+            for name,reason in (
+                (str(outside),'invalid response file'),('n.rsp','nested'),
+                ('big.rsp','larger than 1 MiB'),('many.rsp','4096 arguments'),
+                ('quote.rsp','unreadable'),('encoding.rsp','unreadable'),
+                ('dir.rsp','not a supported'),('link.rsp','linked project path'),
+                ('alias/../flags.rsp','linked project path'),('external.rsp','linked project path'),
+                ('','empty response file path')):
+                with self.subTest(name=name):
+                    self.entries[0]['arguments'].append('@'+name)
+                    try:
+                        with self.assertRaisesRegex(ValueError,reason):self.convert()
+                    finally:self.entries[0]['arguments'].pop()
+    def test_response_total_argument_limit(self):
+        (self.root/'flags.rsp').write_text('-Wall')
+        self.entries[0]['arguments'].extend(['@flags.rsp']+['-Wall']*4096)
+        with self.assertRaisesRegex(ValueError,'4096 arguments'):self.convert()
     def test_exclude_patterns(self):
         (self.root/'t.c').touch()
         d=self.convert(entries=self.entries+[dict(directory=str(self.root),file='t.c',arguments=['clang','-c','t.c','-O9'])],exclude=['t.c'])
