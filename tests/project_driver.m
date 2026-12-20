@@ -213,6 +213,41 @@ int main(int argc,char **argv){
             for(NSDictionary *bad in badTargets){v2[@"library_targets"]=@[bad];writeManifest(root,v2);check(!RKLoadProjectManifest(root,&why),"reject invalid schema 2 target");}
             [d removeObjectForKey:@"library_targets"];
             [fm removeItemAtURL:[root URLByAppendingPathComponent:@"t.c"] error:NULL];
+            // Build 11: structured compiler and link settings.
+            writeText([root URLByAppendingPathComponent:@"config.h"],@"#define VALUE 7");
+            NSMutableDictionary *settings=[d mutableCopy];settings[@"schema"]=@2;
+            settings[@"forced_includes"]=@[@"config.h"];
+            settings[@"fp_contract"]=@"off";settings[@"system_libraries"]=@[@"z",@"sqlite3"];
+            writeManifest(root,settings);
+            NSDictionary *newSettings=RKLoadProjectManifest(root,&why);
+            check(newSettings&&[newSettings[@"fp_contract"] isEqual:@"off"]&&[newSettings[@"system_libraries"] count]==2,"Build 11 structured settings");
+            settings[@"schema"]=@1;writeManifest(root,settings);
+            check(!RKLoadProjectManifest(root,&why),"schema 1 rejects Build 11 keys");
+            settings[@"schema"]=@2;
+            for(id bad in @[@[@"missing.h"],@[@"../config.h"],@[@1],@"config.h"]){
+                settings[@"forced_includes"]=bad;writeManifest(root,settings);
+                check(!RKLoadProjectManifest(root,&why),"reject invalid forced includes");
+            }
+            settings[@"forced_includes"]=@[@"config.h"];
+            for(id bad in @[@"unsafe",@1,@YES]){
+                settings[@"fp_contract"]=bad;writeManifest(root,settings);
+                check(!RKLoadProjectManifest(root,&why),"reject invalid fp_contract");
+            }
+            settings[@"fp_contract"]=@"off";
+            for(id bad in @[@[@"z",@"z"],@[@"../z"],@[@"-lSystem"],@[@1]]){
+                settings[@"system_libraries"]=bad;writeManifest(root,settings);
+                check(!RKLoadProjectManifest(root,&why),"reject invalid system libraries");
+            }
+            [settings removeObjectForKey:@"system_libraries"];
+            writeText([root URLByAppendingPathComponent:@"t.c"],@"int t=1;");
+            NSDictionary *newTarget=@{@"name":@"Core",@"sources":@[@"t.c"],@"forced_includes":@[@"config.h"],@"fp_contract":@"default"};
+            settings[@"library_targets"]=@[newTarget];writeManifest(root,settings);
+            check(RKLoadProjectManifest(root,&why),"Build 11 target settings accepted");
+            NSMutableDictionary *badTarget=[newTarget mutableCopy];badTarget[@"forced_includes"]=@[@"missing.h"];
+            settings[@"library_targets"]=@[badTarget];writeManifest(root,settings);
+            check(!RKLoadProjectManifest(root,&why),"reject missing target forced include");
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"t.c"] error:NULL];
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"config.h"] error:NULL];
             // Resources: schema 2 app manifests only; safe relative files/directories.
             NSURL *resDir=[root URLByAppendingPathComponent:@"Assets" isDirectory:YES];
             check([fm createDirectoryAtURL:resDir withIntermediateDirectories:YES attributes:nil error:NULL],"create resources");

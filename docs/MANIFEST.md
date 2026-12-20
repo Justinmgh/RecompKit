@@ -112,3 +112,23 @@ Boolean; when `true` the generated Info.plist adds `UIFileSharingEnabled` and `L
 
 ### Static-library inventory (Build 10)
 Schema 1 retains the limit of 128 imported static libraries. Schema 2 app manifests accept up to 256 ordered indexed ARM64 iOS archives (including libioscc); no archives are omitted by the self-host exporter. The converter automatically selects schema 2 for 129–256 archives. Run 50592060073 produced 162 archives; the former limit blocked only the self-host export.
+
+## Build 11 candidate: structured compiler and link settings
+
+Schema 2 optionally allows `forced_includes` (ordered list of up to 64 existing
+project-relative regular files; no symlinks), and `fp_contract` (one of
+`default`, `off`, `on`, `fast`). Library targets append their forced includes
+after the shared list and may override fp_contract, including restoring the
+compiler default. Forced includes are passed only to preprocessing so their
+contents are compiled exactly once; floating-point contraction is passed to
+both preprocessing and object compilation. Both settings enter the object
+cache key. No flags are added for old manifests. Schema 1 rejects the new keys.
+
+App manifests may supply `system_libraries` with unique names from
+`z, m, iconv, compression, bz2, resolv, sqlite3`; the builder adds corresponding
+`-l` arguments before its default system libraries. The SDK and linker must
+provide these libraries. The converter understands separate `-include FILE`,
+`-ffp-contract=off/on/fast` and repeated `--system-library NAME`; it emits schema 2
+when necessary. Per-target forced includes must start with the app list.
+Arbitrary compiler and linker flags remain rejected. See BUILD11.md for the
+local upgrade and device fixture. Apple/device validation is pending.

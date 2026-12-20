@@ -51,6 +51,51 @@ class ConverterTests(unittest.TestCase):
         self.assertFalse(self.audit(resources=['missing'])['compatible'])
         (self.root/'Frameworks').mkdir()
         with self.assertRaisesRegex(ValueError,'reserved resource name'):self.convert(resources=['Frameworks'])
+    def test_build11_compile_and_link_settings(self):
+        (self.root/'inc'/'config.h').write_text('#define RK_CONFIG 2')
+        for entry in self.entries:
+            entry['arguments'] += ['-include','inc/config.h','-ffp-contract=off']
+        data=self.convert(system_libraries=['z','sqlite3'])
+        self.assertEqual(data['schema'],2)
+        self.assertEqual(data['forced_includes'],['inc/config.h'])
+        self.assertEqual(data['fp_contract'],'off')
+        self.assertEqual(data['system_libraries'],['z','sqlite3'])
+        self.assertTrue(self.audit(system_libraries=['z'])['compatible'])
+
+    def test_build11_target_compile_settings(self):
+        (self.root/'shared.h').touch()
+        (self.root/'extra.h').touch()
+        for entry in self.entries:entry['arguments'] += ['-include','shared.h']
+        self.entries[1]['arguments'] += ['-include','extra.h','-ffp-contract=fast']
+        data=self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.assertEqual(data['forced_includes'],['shared.h'])
+        self.assertNotIn('fp_contract',data)
+        target=data['library_targets'][0]
+        self.assertEqual(target['forced_includes'],['extra.h'])
+        self.assertEqual(target['fp_contract'],'fast')
+        self.entries[0]['arguments'] += ['-ffp-contract=off']
+        self.entries[1]['arguments'].pop()
+        data=self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.assertEqual(data['library_targets'][0]['fp_contract'],'default')
+        self.entries[1]['arguments'].remove('shared.h')
+        self.entries[1]['arguments'].remove('-include')
+        with self.assertRaisesRegex(ValueError,'forced includes must start'):
+            self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+
+    def test_build11_reject_invalid_settings(self):
+        for libs in (['z','z'],['-lfoo'],['../z'],['unknown']):
+            with self.subTest(libs=libs),self.assertRaises(ValueError):
+                self.convert(system_libraries=libs)
+        self.entries[0]['arguments'] += ['-ffp-contract=unsafe']
+        self.assertFalse(self.audit()['compatible'])
+        self.entries[0]['arguments'].pop()
+        (self.root/'real.h').touch()
+        (self.root/'link.h').symlink_to('real.h')
+        for path in ('missing.h','link.h'):
+            self.entries[0]['arguments'] += ['-include',path]
+            self.assertFalse(self.audit()['compatible'])
+            del self.entries[0]['arguments'][-2:]
+
     def test_supported(self):
         d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
     def test_reject_raw_flag(self):

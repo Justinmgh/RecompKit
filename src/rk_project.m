@@ -102,6 +102,17 @@ static NSString *CheckIncludes(id includes, NSURL *root) {
         return [NSString stringWithFormat:@"Invalid or missing include directory: %@",path];
     return nil;
 }
+static NSString *CheckForcedIncludes(id files, NSURL *root) {
+    if (![files isKindOfClass:NSArray.class] || [files count]>64)
+        return @"forced_includes must list up to 64 project-relative files.";
+    for(id path in files) if(!RKProjectChild(root,path,NO))
+        return @"Invalid, missing or linked forced include.";
+    return nil;
+}
+static BOOL ValidFPContract(id value) {
+    return [value isKindOfClass:NSString.class] &&
+           [@[@"default",@"off",@"on",@"fast"] containsObject:value];
+}
 static NSString *CheckDefines(id defines) {
     if (![defines isKindOfClass:NSDictionary.class] || [defines count]>128)
         return @"defines must be an object with up to 128 entries.";
@@ -173,7 +184,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks",@"file_sharing"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks",@"file_sharing",@"forced_includes",@"fp_contract",@"system_libraries"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
@@ -207,10 +218,12 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     for(id item in targets){
         if(![item isKindOfClass:NSDictionary.class]||(!v2&&[item count]!=2))
             return Reject(diagnostic,@"Each library target must have only name and sources (per-target settings require schema 2).");
-        NSSet *targetKeys=[NSSet setWithArray:@[@"name",@"sources",@"include_dirs",@"defines",@"optimization"]];
+        NSSet *targetKeys=[NSSet setWithArray:@[@"name",@"sources",@"include_dirs",@"defines",@"optimization",@"forced_includes",@"fp_contract"]];
         for(NSString *key in item)if(![targetKeys containsObject:key])
             return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported library target key: %@",key]);
         if(item[@"include_dirs"]){NSString *why=CheckIncludes(item[@"include_dirs"],root);if(why)return Reject(diagnostic,why);}
+        if(item[@"forced_includes"]){NSString *why=CheckForcedIncludes(item[@"forced_includes"],root);if(why)return Reject(diagnostic,why);}
+        if(item[@"fp_contract"]&&!ValidFPContract(item[@"fp_contract"]))return Reject(diagnostic,@"Invalid target fp_contract.");
         if(item[@"defines"]){NSString *why=CheckDefines(item[@"defines"]);if(why)return Reject(diagnostic,why);}
         if(item[@"optimization"]&&!ValidOptimization(item[@"optimization"]))
             return Reject(diagnostic,@"Target optimization must be 0, 1, 2, 3, s or z as a string.");
@@ -235,6 +248,23 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id optimization=d[@"optimization"]?:@"1";
     if (!ValidOptimization(optimization))
         return Reject(diagnostic,@"optimization must be 0, 1, 2, 3, s or z as a string.");
+    if(!v2&&(d[@"forced_includes"]||d[@"fp_contract"]||d[@"system_libraries"]))
+        return Reject(diagnostic,@"forced_includes, fp_contract and system_libraries require schema 2.");
+    NSArray *forced=d[@"forced_includes"]?:@[];
+    why=CheckForcedIncludes(forced,root);
+    if(why)return Reject(diagnostic,why);
+    id fpContract=d[@"fp_contract"]?:@"default";
+    if(!ValidFPContract(fpContract))return Reject(diagnostic,@"Invalid fp_contract (default, off, on or fast).");
+    NSArray *systemLibraries=d[@"system_libraries"]?:@[];
+    NSArray *allowedLibraries=@[@"z",@"m",@"iconv",@"compression",@"bz2",@"resolv",@"sqlite3"];
+    if(![systemLibraries isKindOfClass:NSArray.class]||systemLibraries.count>allowedLibraries.count||
+       (archive&&d[@"system_libraries"]))return Reject(diagnostic,@"system_libraries requires an app.");
+    NSMutableSet *systemSeen=[NSMutableSet set];
+    for(id lib in systemLibraries){
+        if(![allowedLibraries containsObject:lib]||[systemSeen containsObject:lib])
+            return Reject(diagnostic,@"Unsupported or duplicate SDK system library.");
+        [systemSeen addObject:lib];
+    }
     NSArray *frameworks=d[@"frameworks"]?:(archive?@[]:@[@"UIKit",@"Foundation"]);
     if (![frameworks isKindOfClass:NSArray.class] || frameworks.count>32||(archive&&frameworks.count))
         return Reject(diagnostic,@"frameworks must be an array of up to 32 SDK framework names.");
@@ -281,7 +311,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     if(sharing&&(!v2||archive||![sharing isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)sharing)!=CFBooleanGetTypeID()))
         return Reject(diagnostic,@"file_sharing must be a boolean in an app manifest with schema 2.");
     return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded,@"file_sharing":@([sharing boolValue])};
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded,@"file_sharing":@([sharing boolValue]),@"forced_includes":forced,@"fp_contract":fpContract,@"system_libraries":systemLibraries};
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];
