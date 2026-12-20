@@ -1,3 +1,5 @@
+> **Primary priority:** complete repeatable on-device builds before general-purpose feature expansion. See [iPad build independence gates](IPAD_BUILD_INDEPENDENCE.md). Existing milestones below remain the validation history and secondary roadmap.
+
 # Milestones
 0. Verify embedded LLVM and license; pin dependency.
 1. **Passed (2026-12-19, v0.2.1 build 4):** device bootstrap, direct local SDK folder access, four-language build, Mach-O, exported IPA, signed launch confirmed by tester. 14/14 suite steps passed in 1.54 s. Airplane-mode/JIT-toggle state was not independently recorded.
