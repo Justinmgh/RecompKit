@@ -72,6 +72,12 @@ def count(value):
     return type(value) is int and value >= 0
 
 
+def reported_true(value):
+    # Build 9 boxes an Objective-C logical expression as integer 0/1.
+    # Accept only JSON true or the exact integer 1, never truthy strings/floats.
+    return value is True or (type(value) is int and value == 1)
+
+
 def valid_hash(value):
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
@@ -169,7 +175,7 @@ def inspect(report, records, case, artifact=None):
                     and sorted(v["objects"] for v in libs.values()) == sizes, "wrong generated archive member counts")
             index = report.get("cache_index")
             require(isinstance(index, dict) and index.get("available") is True
-                    and index.get("matches_disk") is True and index.get("directory_scans") == 1,
+                    and reported_true(index.get("matches_disk")) and index.get("directory_scans") == 1,
                     "cache index unavailable or differs from disk")
             if case.startswith("target-"):
                 require(isinstance(manifest, dict) and manifest.get("schema") == 2, "expected schema-2 fixture")
