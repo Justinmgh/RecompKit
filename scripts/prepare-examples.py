@@ -52,6 +52,38 @@ def prepare(app, archive):
     (project/'helper.c').write_text('extern int rk_library_factor(void);\nint rk_factor(void) { return rk_library_factor(); }\n')
     data['library_targets']=[dict(name='Left',sources=['libs/left.c']),dict(name='Right',sources=['libs/right.c'])]
     (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
+    # Separate schema-2 fixture; preserve the existing schema-1 archive/stress workloads.
+    project,data=make('project-target-settings','RKTargetSettingsExample','dev.recompkit.targetsettings')
+    data.update(schema=2,include_dirs=['shared'],defines=dict(data['defines'],RK_TARGET_VALUE='1'))
+    shared=project/'shared';shared.mkdir(exist_ok=True)
+    (shared/'common.h').write_text('#pragma once\n#define RK_COMMON 3\n')
+    (shared/'priority.h').write_text('#pragma once\n#define RK_PRIORITY 1\n')
+    targets=[]
+    for name,value,private,opt in [('Left',2,5,'0'),('Right',4,7,'3')]:
+        folder=name.lower()
+        inc=project/folder/'include';inc.mkdir(parents=True,exist_ok=True)
+        (inc/'target_value.h').write_text(f'#pragma once\n#define RK_PRIVATE {private}\n')
+        # Shared include directories must precede target-specific ones.
+        (inc/'priority.h').write_text('#error Target header must not shadow shared priority.h\n')
+        sources=[]
+        for i in range(2):
+            symbol=f'rk_{folder}_{i}'
+            relative=f'{folder}/part_{i}.c'
+            source=project/relative
+            source.write_text('#include "common.h"\n#include "priority.h"\n#include "target_value.h"\n'
+                              '#ifndef RK_TARGET_SIDE\n#error Missing target define\n#endif\n'
+                              f'#if RK_TARGET_SIDE != {value}\n#error Wrong target settings\n#endif\n'
+                              f'int {symbol}(void) {{ return RK_TARGET_VALUE + RK_PRIVATE + RK_COMMON + RK_PRIORITY; }}\n')
+            sources.append(relative)
+        targets.append(dict(name=name,sources=sources,optimization=opt,include_dirs=[folder+'/include'],
+                            defines={'RK_TARGET_VALUE':str(value),'RK_TARGET_SIDE':str(value)}))
+    data['library_targets']=targets
+    (project/'helper.c').write_text('#include "priority.h"\n'
+        '#if RK_TARGET_VALUE != 1 || defined(RK_TARGET_SIDE) || RK_PRIORITY != 1\n'
+        '#error Target-scoped settings leaked into app sources\n#endif\n'
+        'extern int rk_left_0(void), rk_left_1(void), rk_right_0(void), rk_right_1(void);\n'
+        'int rk_factor(void) { return rk_left_0()+rk_left_1()+rk_right_0()+rk_right_1(); }\n')
+    (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
     project=app/'project-source-library';project.mkdir(exist_ok=True)
     (project/'left.c').write_text(left);(project/'right.c').write_text(right)
     data=dict(manifest,name='RKSourceLibrary',bundle_id='dev.recompkit.sourcelibrary',product_type='static_library',
