@@ -238,9 +238,25 @@ int main(int argc,char **argv){
                 settings[@"system_libraries"]=bad;writeManifest(root,settings);
                 check(!RKLoadProjectManifest(root,&why),"reject invalid system libraries");
             }
+            settings[@"system_libraries"]=@[@"z"];
+            settings[@"system_include_dirs"]=@[@"extra"];
+            settings[@"language_standards"]=@{@"c":@"gnu11",@"c++":@"c++17"};
+            settings[@"visibility"]=@"hidden";writeManifest(root,settings);
+            check(RKLoadProjectManifest(root,&why),"Build 11 language and visibility settings");
+            for(id bad in @[@{@"c":@"c++17"},@{@"unknown":@"c17"},@{@"c":@1},@[]]){
+                settings[@"language_standards"]=bad;writeManifest(root,settings);
+                check(!RKLoadProjectManifest(root,&why),"reject invalid language standards");
+            }
+            settings[@"language_standards"]=@{@"c":@"gnu11"};
+            settings[@"visibility"]=@"protected";writeManifest(root,settings);
+            check(!RKLoadProjectManifest(root,&why),"reject invalid visibility");
+            settings[@"visibility"]=@"hidden";
+            settings[@"system_include_dirs"]=@[@"missing"];writeManifest(root,settings);
+            check(!RKLoadProjectManifest(root,&why),"reject missing system include directory");
+            settings[@"system_include_dirs"]=@[@"extra"];
             [settings removeObjectForKey:@"system_libraries"];
             writeText([root URLByAppendingPathComponent:@"t.c"],@"int t=1;");
-            NSDictionary *newTarget=@{@"name":@"Core",@"sources":@[@"t.c"],@"forced_includes":@[@"config.h"],@"fp_contract":@"default"};
+            NSDictionary *newTarget=@{@"name":@"Core",@"sources":@[@"t.c"],@"forced_includes":@[@"config.h"],@"fp_contract":@"default",@"language_standards":@{@"c":@"default"},@"visibility":@"default"};
             settings[@"library_targets"]=@[newTarget];writeManifest(root,settings);
             check(RKLoadProjectManifest(root,&why),"Build 11 target settings accepted");
             NSMutableDictionary *badTarget=[newTarget mutableCopy];badTarget[@"forced_includes"]=@[@"missing.h"];

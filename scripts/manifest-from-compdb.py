@@ -13,6 +13,11 @@ import unicodedata
 
 LANG={'.c':'c','.cc':'c++','.cpp':'c++','.cxx':'c++','.m':'objc','.mm':'objc++'}
 
+DEFAULT_STANDARDS={'c':'c17','c++':'c++20','objc':None,'objc++':'c++20'}
+MANIFEST_LANG={'c':'c','c++':'c++','objc':'objective-c','objc++':'objective-c++'}
+C_STANDARDS={'c89','c99','c11','c17','gnu89','gnu99','gnu11','gnu17'}
+CPP_STANDARDS={'c++11','c++14','c++17','c++20','gnu++11','gnu++14','gnu++17','gnu++20'}
+
 COMPILER=re.compile(r'(?:clang|clang\+\+|cc|c\+\+)(?:-[0-9]+)?')
 # Flags deliberately omitted by the manifest subset: debug info, warnings,
 # diagnostic formatting, and PIC (the iOS target already uses PIC).
@@ -68,15 +73,16 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def order_targets(grouped,specs):
+def order_named(names,specs,option):
     """Order archives so every target precedes the targets it depends on (dependents first, stable)."""
-    names=[t["name"] for t in grouped];deps={n:set() for n in names}
+    if len(set(names))!=len(names):raise ValueError(f"{option} requires unique inputs")
+    deps={n:set() for n in names}
     for spec in specs:
         owner,sep,rest=spec.partition("=")
         wanted=[d for d in rest.split(",") if d]
-        if not sep or owner not in deps or not wanted:raise ValueError(f"invalid --target-deps (unknown target or no dependencies): {spec}")
+        if not sep or owner not in deps or not wanted:raise ValueError(f"invalid {option} (unknown input or no dependencies): {spec}")
         for d in wanted:
-            if d not in deps:raise ValueError(f"--target-deps {owner}: unknown dependency {d}")
+            if d not in deps:raise ValueError(f"{option} {owner}: unknown dependency {d}")
             if d==owner:raise ValueError(f"target {owner} cannot depend on itself")
             deps[owner].add(d)
     remaining=list(names);order=[]
@@ -85,10 +91,13 @@ def order_targets(grouped,specs):
         ready=[n for n in remaining if not any(n in deps[o] for o in remaining if o!=n)]
         if not ready:raise ValueError("cyclic library target dependencies: "+", ".join(remaining))
         order.append(ready[0]);remaining.remove(ready[0])
-    by_name={t["name"]:t for t in grouped}
-    return [by_name[n] for n in order]
+    return order
 
-def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=(), system_libraries=()):
+def order_targets(grouped,specs):
+    by_name={t["name"]:t for t in grouped}
+    return [by_name[n] for n in order_named([t["name"] for t in grouped],specs,"--target-deps")]
+
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=(), system_libraries=(), archive_deps=()):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
@@ -112,7 +121,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if not isinstance(entries,list) or not all(isinstance(e,dict) for e in entries):
         raise ValueError('compile database must be a list of objects')
     notes=notes if notes is not None else []
-    sources=[];seen=set();common=None;skipped=0;per_source={}
+    sources=[];seen=set();common=None;skipped=0;per_source={};source_standards={}
     for entry in entries:
         if not isinstance(entry.get('directory'),str) or not isinstance(entry.get('file'),str):
             raise ValueError('each command needs string directory and file')
@@ -131,7 +140,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         argv=expand_response_files(root,directory,argv)
         if not COMPILER.fullmatch(pathlib.Path(argv[0]).name):
             raise ValueError('only direct compiler commands are supported')
-        opts='0';includes=[];system=[];defines={};forced=[];fp="default";standard=None;arc=False;input_seen=False;c_seen=False
+        opts='0';includes=[];system=[];defines={};forced=[];fp="default";visibility="default";standard=None;arc=False;input_seen=False;c_seen=False
         i=1
         while i<len(argv):
             a=argv[i];i+=1
@@ -149,8 +158,6 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
             if NEUTRAL.fullmatch(a):continue
             if a.startswith('-std='):
                 standard=a[5:]
-                if standard.startswith('gnu'):
-                    raise ValueError(f'{source}: GNU extensions mode ({a}) differs from the builder; set CMAKE_C(XX)_EXTENSIONS OFF')
                 continue
             if a=='-fobjc-arc':arc=True;continue
             if a in ('-O','-O0','-O1','-O2','-O3','-Os','-Oz'):opts=a[2:] or '1';continue
@@ -158,6 +165,10 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 if i>=len(argv):raise ValueError('missing value for -include')
                 forced.append(relative(root,directory,argv[i]));i+=1
                 if len(forced)>64:raise ValueError('up to 64 forced includes are supported')
+                continue
+            if a.startswith('-fvisibility='):
+                visibility=a.partition('=')[2]
+                if visibility not in ('default','hidden'):raise ValueError('unsupported symbol visibility')
                 continue
             if a.startswith('-ffp-contract='):
                 fp=a.partition('=')[2]
@@ -171,10 +182,9 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 if len(includes)>128:raise ValueError('up to 128 include directories are supported')
                 continue
             if a.startswith('-isystem') and len(a)>8:
-                # System-header semantics are lost; the directory is searched as a normal include path.
                 directory_path=relative(root,directory,a[8:],True)
                 if directory_path not in system:system.append(directory_path)
-                notes.append(f'{source}: -isystem {directory_path} mapped to a normal include directory')
+                if len(system)>128:raise ValueError('up to 128 system include directories are supported')
                 continue
             if a.startswith('-D') and len(a)>2:
                 key,sep,value=a[2:].partition('=')
@@ -189,12 +199,11 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 input_seen=True;continue
             raise ValueError(f'unsupported argument in {source}: {a}')
         if not c_seen or not input_seen:raise ValueError(f'not a single compile command: {source}')
-        required={'c':'c17','c++':'c++20','objc':None,'objc++':'c++20'}[lang]
-        if standard!=required or arc!=(lang in ('objc','objc++')):
-            raise ValueError(f'{source}: require explicit matching language standard and Objective-C ARC settings')
-        includes=includes+[d for d in system if d not in includes]
-        if len(includes)>128:raise ValueError('up to 128 include directories are supported')
-        settings=(opts,includes,defines,forced,fp)
+        valid_standards=CPP_STANDARDS if lang in ('c++','objc++') else C_STANDARDS
+        if (standard not in valid_standards and not (lang=='objc' and standard is None)) or arc!=(lang in ('objc','objc++')):
+            raise ValueError(f'{source}: require supported explicit language standard and Objective-C ARC settings')
+        source_standards[source]=(MANIFEST_LANG[lang],standard if standard!=DEFAULT_STANDARDS[lang] else 'default')
+        settings=(opts,includes,defines,forced,fp,system,visibility)
         per_source[source]=settings
         if per_target_settings:continue
         if common is not None and settings!=common:
@@ -203,6 +212,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if not sources:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
+    if archive_deps:libs=order_named(libs,archive_deps,"--archive-deps")
     grouped=[dict(name=n,sources=[]) for n,_ in target_specs];app_sources=[]
     for source in sources:
         matches=[i for i,(_,pattern) in enumerate(target_specs) if fnmatch.fnmatchcase(source,pattern)]
@@ -213,6 +223,15 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if any(not t["sources"] or len(t["sources"])>512 for t in grouped):raise ValueError("each library target must contain 1–512 sources")
     # Larger archive sets require schema 2; retain schema 1 for legacy projects.
     schema=2 if len(libs)>128 else 1
+    def standards_for(group_sources,label):
+        standards={}
+        for source in group_sources:
+            language,standard=source_standards[source]
+            if language in standards and standards[language]!=standard:
+                raise ValueError(f'{source}: language standards differ within {label}')
+            standards[language]=standard
+        return standards
+    common_standards=standards_for(app_sources if per_target_settings else sources,"the app" if per_target_settings else "the project")
     if per_target_settings:
         if not grouped:raise ValueError("--per-target-settings requires --library-target")
         def group_settings(group_sources,label):
@@ -223,7 +242,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
             return found
         common=group_settings(app_sources,"the app")
         for target in grouped:
-            opts,incs,defs,forced,fp=group_settings(target["sources"],"library target "+target["name"])
+            opts,incs,defs,forced,fp,system,visibility=group_settings(target["sources"],"library target "+target["name"])
             # Schema 2 targets extend the app include list and override or add defines only.
             if incs[:len(common[1])]!=common[1]:
                 raise ValueError(f'library target {target["name"]}: include directories must start with the app include directories')
@@ -235,6 +254,13 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 raise ValueError(f'library target {target["name"]}: forced includes must start with the app forced includes')
             if forced[len(common[3]):]:target["forced_includes"]=forced[len(common[3]):]
             if fp!=common[4]:target["fp_contract"]=fp
+            if system[:len(common[5])]!=common[5]:
+                raise ValueError(f'library target {target["name"]}: system include directories must start with the app system include directories')
+            if system[len(common[5]):]:target["system_include_dirs"]=system[len(common[5]):]
+            if visibility!=common[6]:target["visibility"]=visibility
+            local_standards=standards_for(target["sources"],"library target "+target["name"])
+            override={lang:std for lang,std in local_standards.items() if std!=common_standards.get(lang,"default")}
+            if override:target["language_standards"]=override
             if opts!=common[0]:target["optimization"]=opts
             if extra_inc:target["include_dirs"]=extra_inc
             if extra_def:target["defines"]=extra_def
@@ -245,6 +271,10 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 frameworks=frameworks,static_libraries=libs)
     if common[3]:data.update(schema=2,forced_includes=common[3])
     if common[4]!="default":data.update(schema=2,fp_contract=common[4])
+    if common[5]:data.update(schema=2,system_include_dirs=common[5])
+    if common[6]!="default":data.update(schema=2,visibility=common[6])
+    language_standards={lang:std for lang,std in common_standards.items() if std!="default"}
+    if language_standards:data.update(schema=2,language_standards=language_standards)
     if system_libraries:data.update(schema=2,system_libraries=list(system_libraries))
     if target_deps:
         if not grouped:raise ValueError("--target-deps requires --library-target")
@@ -297,7 +327,7 @@ def expand_response_files(root,directory,argv):
         if len(out)>4096:raise ValueError('expanded command exceeds 4096 arguments')
     return out
 
-def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=(), system_libraries=()):
+def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=(), target_deps=(), system_libraries=(), archive_deps=()):
     """Collect first blocker per command, then check full-project settings if possible.
 
     This is read-only diagnostics, not a way to relax the strict converter.
@@ -325,7 +355,7 @@ def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), lib
     project_error=None;notes=[]
     if not blockers:
         try:
-            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings,resources,target_deps,system_libraries)
+            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings,resources,target_deps,system_libraries,archive_deps)
         except (OSError,ValueError,TypeError,KeyError) as e:
             project_error=str(e)
     return dict(schema=1,commands=len(entries),supported_commands=supported,excluded_commands=skipped,
@@ -340,8 +370,9 @@ def main():
     parser.add_argument('--bundle-id',required=True)
     parser.add_argument('--framework',action='append')
     parser.add_argument('--static-library',action='append',default=[])
+    parser.add_argument('--archive-deps',action='append',default=[],metavar='PATH=DEP[,DEP]',help='order declared prebuilt archives dependents-first; all paths project-relative')
     parser.add_argument('--system-library',action='append',choices=sorted(SYSTEM_LIBRARIES),default=[])
-    parser.epilog='The manifest omits debug information, warning policy, and diagnostic formatting; -isystem becomes a normal include path.'
+    parser.epilog='The manifest omits debug information, warning policy, and diagnostic formatting; -isystem is preserved in schema 2.'
     parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
     parser.add_argument('--library-target',action='append',default=[],metavar='NAME=GLOB',help='ordered source archive target; patterns must be disjoint')
     parser.add_argument('--target-deps',action='append',default=[],metavar='NAME=DEP[,DEP]',help='NAME links against DEP archives; emitted order places dependents before dependencies')
@@ -358,11 +389,11 @@ def main():
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
         if args.audit:
-            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps,args.system_library)
+            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps,args.system_library,args.archive_deps)
             sys.stdout.write(json.dumps(result,indent=2,ensure_ascii=True)+'\n')
             return 0 if result['compatible'] else 2
         notes=[]
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps,args.system_library)
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings,args.resource,args.target_deps,args.system_library,args.archive_deps)
         for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2

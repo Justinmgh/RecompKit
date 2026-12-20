@@ -88,20 +88,26 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         // Every setting ends up in the argument list that feeds the cache key.
         NSMutableArray<NSString *> *optimizationFor=[NSMutableArray array];
         NSMutableArray<NSString *> *fpContractFor=[NSMutableArray array];
+        NSMutableArray<NSDictionary *> *standardsFor=[NSMutableArray array];
+        NSMutableArray<NSString *> *visibilityFor=[NSMutableArray array];
         NSMutableArray<NSArray *> *ppFlagsFor=[NSMutableArray array];
         __block NSString *settingsFailure=nil;
-        NSString *(^includeFailure)(NSMutableArray *,NSArray *)=^NSString *(NSMutableArray *flags,NSArray *dirs){
+        NSString *(^includeFailure)(NSMutableArray *,NSArray *,NSString *)=^NSString *(NSMutableArray *flags,NSArray *dirs,NSString *option){
             for(NSString *include in dirs){
                 NSURL *dir=RKProjectChild(project,include,YES);
                 if(!dir)return @"Include directory disappeared.";
-                [flags addObjectsFromArray:@[@"-I",dir.path]];
+                [flags addObjectsFromArray:@[option,dir.path]];
             }
             return nil;
         };
         void (^addSettings)(NSDictionary *,NSUInteger)=^(NSDictionary *target,NSUInteger count){
             NSMutableArray *flags=[NSMutableArray array];
-            NSString *failure=includeFailure(flags,manifest[@"include_dirs"]);
-            if(!failure&&target[@"include_dirs"])failure=includeFailure(flags,target[@"include_dirs"]);
+            NSString *failure=includeFailure(flags,manifest[@"include_dirs"],@"-I");
+            if(!failure&&target[@"include_dirs"])failure=includeFailure(flags,target[@"include_dirs"],@"-I");
+            if(!failure)failure=includeFailure(flags,manifest[@"system_include_dirs"],@"-isystem");
+            if(!failure)failure=includeFailure(flags,target[@"system_include_dirs"],@"-isystem");
+            NSMutableDictionary *standards=[manifest[@"language_standards"] mutableCopy];
+            [standards addEntriesFromDictionary:target[@"language_standards"]?:@{}];
             NSMutableDictionary *defines=[manifest[@"defines"] mutableCopy];
             [defines addEntriesFromDictionary:target[@"defines"]?:@{}];
             for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
@@ -115,6 +121,8 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             for(NSUInteger n=0;n<count;n++){
                 [optimizationFor addObject:target[@"optimization"]?:manifest[@"optimization"]];
                 [fpContractFor addObject:target[@"fp_contract"]?:manifest[@"fp_contract"]?:@"default"];
+                [standardsFor addObject:standards];
+                [visibilityFor addObject:target[@"visibility"]?:manifest[@"visibility"]];
                 [ppFlagsFor addObject:flags];
             }
         };
@@ -133,8 +141,14 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSURL *pre=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.pp",(unsigned long)i]];
             NSURL *obj=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.o",(unsigned long)i]];
             NSMutableArray *langFlags=[NSMutableArray array];
-            if([lang containsString:@"++"])[langFlags addObject:@"-std=c++20"];
-            else if([lang isEqualToString:@"c"])[langFlags addObject:@"-std=c17"];
+            NSString *standard=standardsFor[i][lang];
+            if(!standard||[standard isEqualToString:@"default"]){
+                if([lang containsString:@"++"])standard=@"c++20";
+                else if([lang isEqualToString:@"c"])standard=@"c17";
+                else standard=nil;
+            }
+            if(standard)[langFlags addObject:[@"-std=" stringByAppendingString:standard]];
+            if([visibilityFor[i] isEqualToString:@"hidden"])[langFlags addObject:@"-fvisibility=hidden"];
             if([lang hasPrefix:@"objective-c"])[langFlags addObject:@"-fobjc-arc"];
             if(![fpContractFor[i] isEqualToString:@"default"])
                 [langFlags addObject:[@"-ffp-contract=" stringByAppendingString:fpContractFor[i]]];

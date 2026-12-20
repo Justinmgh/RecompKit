@@ -132,3 +132,28 @@ provide these libraries. The converter understands separate `-include FILE`,
 when necessary. Per-target forced includes must start with the app list.
 Arbitrary compiler and linker flags remain rejected. See BUILD11.md for the
 local upgrade and device fixture. Apple/device validation is pending.
+
+
+### Additional Build 11 compatibility settings
+
+Schema 2 supports ordered `system_include_dirs` (up to 128 project-relative
+directories per scope; emitted as `-isystem`, not `-I`). Target directories
+append after shared system directories. `language_standards` is an object
+keyed by `c`, `c++`, `objective-c`, or `objective-c++`. C-family values:
+`c89/c99/c11/c17/gnu89/gnu99/gnu11/gnu17`; C++-family values:
+`c++11/c++14/c++17/c++20/gnu++11/gnu++14/gnu++17/gnu++20`.
+Use `default` to restore the previous fixed builder standard (C17, C++20,
+compiler default for Objective-C). A target can override individual language
+keys. `visibility` accepts `default` (unchanged) or `hidden` (passes
+`-fvisibility=hidden` in both compiler stages). All effective options enter
+the cache key. ARC and the arm64 iOS deployment target remain fixed.
+
+The converter now preserves supported `-std=` and `-isystem` values instead
+of rejecting GNU standards or demoting system headers. Standards must be
+consistent within each language in a group. Explicit `--archive-deps
+libs/client.a=libs/base.a` sorts imported `--static-library` paths
+in dependents-first order and rejects unknown paths, duplicate input names
+and cycles. This is separate from `--target-deps` for source archives; it
+does not discover libraries or dependencies from binaries. Without
+`--archive-deps`, the original archive order (including repetitions) is
+preserved. The device compiler/linker still needs validation with the new flags.

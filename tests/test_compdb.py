@@ -19,7 +19,7 @@ class ConverterTests(unittest.TestCase):
         return mod.audit(**args)
     def test_audit_collects_multiple_command_failures(self):
         self.entries[0]['arguments'].append('-fplugin=foo')
-        self.entries[1]['arguments'].append('-std=gnu++20')
+        self.entries[1]['arguments'].append('-std=invalid')
         result=self.audit()
         self.assertFalse(result['compatible']);self.assertFalse(result['project_checked'])
         self.assertEqual([x['command'] for x in result['command_blockers']],[1,2])
@@ -96,6 +96,64 @@ class ConverterTests(unittest.TestCase):
             self.assertFalse(self.audit()['compatible'])
             del self.entries[0]['arguments'][-2:]
 
+    def test_build11_language_standards_and_system_headers(self):
+        (self.root/'sys').mkdir()
+        self.entries[0]['arguments'][3]='-std=gnu11'
+        self.entries[1]['arguments'][3]='-std=c++17'
+        for entry in self.entries:entry['arguments'] += ['-isystem','sys','-fvisibility=hidden']
+        d=self.convert()
+        self.assertEqual(d['schema'],2)
+        self.assertEqual(d['language_standards'],{'c':'gnu11','c++':'c++17'})
+        self.assertEqual(d['system_include_dirs'],['sys'])
+        self.assertEqual(d['include_dirs'],['inc'])
+        self.assertEqual(d['visibility'],'hidden')
+        self.assertTrue(self.audit()['compatible'])
+
+    def test_build11_target_language_override_and_visibility(self):
+        (self.root/'other.cpp').touch()
+        other=dict(self.entries[1],file='other.cpp',arguments=self.entries[1]['arguments'][:])
+        other['arguments'][2]='other.cpp'
+        self.entries.append(other)
+        self.entries[1]['arguments'][3]='-std=gnu++17'
+        self.entries[1]['arguments']+=['-fvisibility=hidden']
+        self.entries[0]['arguments']+=['-fvisibility=hidden']
+        (self.root/'sys').mkdir()
+        other['arguments']+=['-isystem','sys']
+        with self.assertRaises(ValueError):self.convert()
+        d=self.convert(library_targets=['Other=other.cpp'],per_target_settings=True)
+        self.assertEqual(d['language_standards'],{'c++':'gnu++17'})
+        target=d['library_targets'][0]
+        self.assertEqual(target['language_standards'],{'c++':'default'})
+        self.assertEqual(target['visibility'],'default')
+        self.assertEqual(target['system_include_dirs'],['sys'])
+        # Same-language divergence alone cannot be silently merged.
+        for e in self.entries[:2]: e['arguments'].remove('-fvisibility=hidden')
+        other['arguments']=other['arguments'][:-2]
+        with self.assertRaisesRegex(ValueError,'language standards differ'):self.convert()
+
+    def test_archive_dependencies_order_and_audit(self):
+        for name in ('base.a','middle.a','client.a','unrelated.a'):(self.root/name).touch()
+        opts=dict(libraries=['base.a','middle.a','client.a','unrelated.a'],
+                  archive_deps=['client.a=middle.a','middle.a=base.a'])
+        self.assertEqual(self.convert(**opts)['static_libraries'],['client.a','middle.a','base.a','unrelated.a'])
+        self.assertTrue(self.audit(**opts)['compatible'])
+        for bad in (['client.a=unknown.a'],['base.a=base.a'],['base.a=client.a','client.a=base.a']):
+            opts['archive_deps']=bad
+            self.assertFalse(self.audit(**opts)['compatible'])
+        with self.assertRaises(ValueError):self.convert(libraries=['base.a','base.a'],archive_deps=['base.a=base.a'])
+        # Explicit repeat ordering remains possible without dependency sorting.
+        self.assertEqual(self.convert(libraries=['base.a','base.a'])['static_libraries'],['base.a','base.a'])
+
+    def test_build11_reject_invalid_new_options(self):
+        for flag in ('-fvisibility=protected','-fvisibility=arbitrary','-std=c++17'):
+            old=self.entries[0]['arguments'][:]
+            self.entries[0]['arguments'].append(flag)
+            with self.subTest(flag=flag),self.assertRaises(ValueError):self.convert()
+            self.entries[0]['arguments']=old
+        (self.root/'syslink').symlink_to('inc',target_is_directory=True)
+        self.entries[0]['arguments']+=['-isystem','syslink']
+        self.assertFalse(self.audit()['compatible'])
+
     def test_supported(self):
         d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
     def test_reject_raw_flag(self):
@@ -105,7 +163,7 @@ class ConverterTests(unittest.TestCase):
         self.entries[1]['arguments'].append('-O3')
         with self.assertRaises(ValueError):self.convert()
     def test_reject_wrong_standard(self):
-        self.entries[1]['arguments'][3]='-std=c++17'
+        self.entries[1]['arguments'][3]='-std=c17'
         with self.assertRaises(ValueError):self.convert()
     def test_reject_symlinked_source(self):
         (self.root/'alias.c').symlink_to('a.c')
@@ -207,14 +265,15 @@ class ConverterTests(unittest.TestCase):
             e['arguments']=[e['arguments'][0],'-isystem',str(self.root/'sys'),'-Iinc','-DNDEBUG','-g','-Wall','-Wno-unused-parameter','-pipe','-fPIC','-mios-version-min=16.0','-MD','-MT','x','-MF','x.d',*e['arguments'][1:]]
             e['arguments'][0]='/usr/bin/clang-22'
         notes=[];d=self.convert(notes=notes)
-        self.assertEqual(d['include_dirs'],['inc','inc','sys']);self.assertEqual(d['defines']['NDEBUG'],'1')
-        self.assertEqual(len(notes),2)
-    def test_reject_gnu_response_and_unknown_warning_forms(self):
-        for flag in ('-std=gnu17','@rsp','-Wl,-x','-Xclang','-W','-w1'):
+        self.assertEqual(d['include_dirs'],['inc','inc']);self.assertEqual(d['defines']['NDEBUG'],'1')
+        self.assertEqual(d['system_include_dirs'],['sys']);self.assertEqual(d['schema'],2)
+        self.assertEqual(notes,[])
+    def test_reject_unknown_standard_response_and_warning_forms(self):
+        for flag in ('-std=invalid','@rsp','-Wl,-x','-Xclang','-W','-w1'):
             with self.subTest(flag=flag):
                 entry=self.entries[0];original=entry['arguments'][:]
                 try:
-                    if flag=='-std=gnu17':entry['arguments'][3]=flag
+                    if flag=='-std=invalid':entry['arguments'][3]=flag
                     else:entry['arguments'].append(flag)
                     with self.assertRaises(ValueError):self.convert()
                 finally:entry['arguments']=original

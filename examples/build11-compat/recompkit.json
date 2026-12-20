@@ -4,12 +4,40 @@
   "bundle_id": "dev.recompkit.build11compat",
   "version": "1.0",
   "build": "1",
-  "sources": ["main.m", "message.m"],
-  "forced_includes": ["shared.h"],
+  "sources": [
+    "main.m",
+    "message.m"
+  ],
+  "forced_includes": [
+    "shared.h"
+  ],
   "fp_contract": "off",
-  "frameworks": ["UIKit", "Foundation"],
-  "system_libraries": ["z"],
+  "frameworks": [
+    "UIKit",
+    "Foundation"
+  ],
+  "system_libraries": [
+    "z"
+  ],
   "library_targets": [
-    {"name": "Core", "sources": ["core.c"], "forced_includes": ["core.h"], "fp_contract": "fast"}
+    {
+      "name": "Core",
+      "sources": [
+        "core.c",
+        "compiler.cpp"
+      ],
+      "forced_includes": [
+        "core.h"
+      ],
+      "fp_contract": "fast",
+      "language_standards": {
+        "c": "gnu11",
+        "c++": "gnu++17"
+      },
+      "visibility": "hidden",
+      "system_include_dirs": [
+        "Vendor"
+      ]
+    }
   ]
 }

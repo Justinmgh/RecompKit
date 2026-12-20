@@ -26,6 +26,32 @@ class SelfHostTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), str(toolchain or self.toolchain), key, str(out)],
                               capture_output=True, text=True)
 
+    def test_source_only_update_reuses_toolchain_and_preserves_original(self):
+        old,new=self.root/'old',self.root/'new'
+        self.assertEqual(self.run_tool(old).returncode,0)
+        old_manifest=(old/'recompkit.json').read_bytes()
+        old_lock=json.loads((old/'selfhost.lock.json').read_text())
+        command=[sys.executable,str(ROOT/'scripts/prepare-selfhost-update.py'),str(old),str(new),
+                 '--version','0.9.0','--build','11','--bundle-id','dev.recompkit.selfhost11']
+        r=subprocess.run(command,capture_output=True,text=True)
+        self.assertEqual(r.returncode,0,r.stderr)
+        m=json.loads((new/'recompkit.json').read_text())
+        self.assertEqual((m['version'],m['build'],m['bundle_id']),('0.9.0','11','dev.recompkit.selfhost11'))
+        new_lock=json.loads((new/'selfhost.lock.json').read_text())
+        self.assertEqual(old_lock['toolchain_key'],new_lock['toolchain_key'])
+        for name,digest in old_lock['files'].items():
+            if name.startswith(('libs/','toolchain/','include/')):
+                self.assertEqual(new_lock['files'][name],digest)
+                self.assertEqual((old/name).read_bytes(),(new/name).read_bytes())
+        self.assertEqual((old/'recompkit.json').read_bytes(),old_manifest)
+        self.assertEqual(json.loads((old/'selfhost.lock.json').read_text()),old_lock)
+        self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
+        # Tampering must not be silently re-locked, even though a new export is requested.
+        (old/'libs/libioscc.a').write_bytes(b'changed')
+        command[3]=str(self.root/'rejected')
+        self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
+        self.assertFalse((self.root/'rejected').exists())
+
     def test_project_is_deterministic_and_complete(self):
         a, b = self.root / "a", self.root / "b"
         self.assertEqual(self.run_tool(a).returncode, 0)
