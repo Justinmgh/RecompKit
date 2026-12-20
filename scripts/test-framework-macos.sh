@@ -18,7 +18,8 @@ xcrun --sdk macosx clang -std=c11 -Wall -Wextra -Werror -I"$ROOT/src" "$ROOT/tes
 "$OUT/framework-check" framework "$FW" | tee "$OUT/fw.txt"
 grep -q 'install_name=@rpath/RKFx.framework/RKFx platform=2 ' "$OUT/fw.txt"
 # A macOS-platform dylib must be rejected (reason 3 = wrong platform).
-"$CC" -target arm64-apple-macos13.0 -dynamiclib -install_name @rpath/RKFx.framework/RKFx "$ROOT/examples/framework/rkfx.c" -o "$OUT/mac.dylib"
+MAC_SDK="$(xcrun --sdk macosx --show-sdk-path)"
+"$CC" -target arm64-apple-macos13.0 -isysroot "$MAC_SDK" -dynamiclib -install_name @rpath/RKFx.framework/RKFx "$ROOT/examples/framework/rkfx.c" -o "$OUT/mac.dylib"
 rc=0; "$OUT/framework-check" dylib "$OUT/mac.dylib" 2>/dev/null || rc=$?
 test "$rc" = 3
 # Link exactly like the builder: dylib as a direct input plus -rpath @executable_path/Frameworks.
