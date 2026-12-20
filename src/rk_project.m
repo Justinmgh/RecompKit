@@ -62,8 +62,11 @@ NSArray<NSString *> *RKOldBuildFolders(NSURL *builds, NSUInteger keep, NSString 
     NSArray<NSURL *> *children=[NSFileManager.defaultManager contentsOfDirectoryAtURL:builds includingPropertiesForKeys:nil options:0 error:NULL];
     NSMutableDictionary<NSString *,NSDate *> *dates=[NSMutableDictionary dictionary];
     for(NSURL *child in children){
-        NSDate *date=RKFinishedBuildDate(builds,child.lastPathComponent);
-        if(date)dates[child.lastPathComponent]=date;
+        // Each report may be several MiB; release its data and parsed JSON per folder.
+        @autoreleasepool {
+            NSDate *date=RKFinishedBuildDate(builds,child.lastPathComponent);
+            if(date)dates[child.lastPathComponent]=date;
+        }
     }
     NSArray<NSString *> *sorted=[dates.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a,NSString *b){
         NSComparisonResult order=[dates[b] compare:dates[a]];

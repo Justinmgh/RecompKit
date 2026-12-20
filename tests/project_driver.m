@@ -26,6 +26,36 @@ static NSURL *buildFixture(NSURL *builds,NSString *name,NSString *status,NSTimeI
     }
     return run;
 }
+static void testBuildRetentionEdges(NSURL *temp){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *builds=[temp URLByAppendingPathComponent:@"BuildsEdges" isDirectory:YES];
+    // Equal timestamps: deterministic order (name ascending) decides which runs are kept.
+    NSMutableArray *names=[NSMutableArray array];
+    for(NSUInteger i=0;i<40;i++){
+        NSString *name=[NSString stringWithFormat:@"00000000-0000-0000-0000-%012lu",(unsigned long)i];
+        [names addObject:name];buildFixture(builds,name,@"failed",500);
+    }
+    NSArray *old=RKOldBuildFolders(builds,3,nil);
+    check(old.count==37&&[old.firstObject isEqual:names[3]]&&[old.lastObject isEqual:names[39]],"deterministic order for equal dates");
+    // Lowercase UUID spelling is accepted; an oversized report is never eligible.
+    NSString *lower=[NSUUID.UUID.UUIDString lowercaseString];
+    buildFixture(builds,lower,@"failed",1);
+    check([RKOldBuildFolders(builds,0,nil) containsObject:lower],"lowercase UUID eligible");
+    NSString *big=NSUUID.UUID.UUIDString;
+    NSURL *bigRun=buildFixture(builds,big,@"failed",1);
+    NSFileHandle *handle=[NSFileHandle fileHandleForWritingToURL:[bigRun URLByAppendingPathComponent:@"report.json"] error:NULL];
+    [handle truncateFileAtOffset:16ull*1024*1024+1 error:NULL];[handle closeFile];
+    check(![RKOldBuildFolders(builds,0,nil) containsObject:big]&&!RKDeleteFinishedBuildFolder(builds,big),"oversized report retained");
+    // Wrong schema type, boolean schema and non-terminal status are not terminal reports.
+    NSArray *bad=@[@{@"schema":@YES,@"steps":@[],@"summary":@"x",@"status":@"failed"},@{@"schema":@2,@"steps":@[],@"summary":@"x",@"status":@"failed"},
+                   @{@"schema":@1,@"steps":@{},@"summary":@"x",@"status":@"failed"},@{@"schema":@1,@"steps":@[],@"summary":@1,@"status":@"failed"}];
+    for(NSDictionary *record in bad){
+        NSString *name=NSUUID.UUID.UUIDString;NSURL *run=buildFixture(builds,name,nil,0);
+        check([[NSJSONSerialization dataWithJSONObject:record options:0 error:NULL] writeToURL:[run URLByAppendingPathComponent:@"report.json"] atomically:YES],"write malformed report");
+        check(![RKOldBuildFolders(builds,0,nil) containsObject:name],"malformed terminal report retained");
+    }
+    (void)fm;
+}
 static void testBuildRetention(NSURL *temp){
     NSFileManager *fm=NSFileManager.defaultManager;
     NSURL *builds=[temp URLByAppendingPathComponent:@"Builds" isDirectory:YES];
@@ -70,6 +100,7 @@ int main(void){
         check([fm createDirectoryAtURL:root withIntermediateDirectories:YES attributes:nil error:NULL],"create project");
         @try {
             testBuildRetention(temp);
+            testBuildRetentionEdges(temp);
             NSURL *source=[root URLByAppendingPathComponent:@"a.c"];
             writeText(source,@"int x=1;");
             NSMutableDictionary *d=[@{@"schema":@1,@"name":@"Example",@"bundle_id":@"dev.example.app",@"sources":@[@"a.c"]} mutableCopy];
