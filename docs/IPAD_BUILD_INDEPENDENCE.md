@@ -3,7 +3,7 @@
 Priority is a complete, repeatable native iPadOS build pipeline on the target iPad, with GitHub used for source control rather than routine compilation. Do not equate an isolated fixture build with real project compatibility, or claim independence from all external tools before proving it.
 
 ## Gate A — validate the integrated compiler
-- Integrate Build 9 source changes, run the standalone Apple preflight, then build one bootstrap IPA if required. The Linux integration suite passed 108/108 at the tested source revisions; Apple and device acceptance remain pending.
+- Integrate Build 9 source changes, run the standalone Apple preflight, then build one bootstrap IPA if required. The Linux integration suite passed 108/108 at the tested source revisions; Apple preflight and bootstrap passed on commit 80f6dcd. The StressExample warm report/journal passed all 2,056 stages with 1,024 cache hits; tester confirmed signed StressExample (12240) and TargetSettingsExample (624) screen outputs. The host verifier repair passed 109/109 tests. Other device acceptance items remain open; see VALIDATION.md.
 - Install without losing SDK/Projects. Run the compiler self-test, stress cold/warm/checkpoint, schema-2 target settings and recovery checks. Collect report/journal/IPA hashes. Sign and launch the original fixtures.
 - Keep compiler calls serial. Reuse verified objects, do not skip preprocessing based on timestamps.
 
