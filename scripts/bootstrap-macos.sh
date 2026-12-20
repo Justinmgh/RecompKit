@@ -54,9 +54,16 @@ export RK_CC="$(xcrun --find clang)" RK_LINKER="$(xcrun --find ld)"
 # build storage, never in the repository or a public release.
 if [[ "$PACKAGE_SOURCE" == "$UP" ]]; then
   python3 "$ROOT/scripts/prebuilt-toolchain.py" stage "$CACHE" "$IDENTITY" --source "$UP"
+  # Tells the workflow a new verified entry exists to be saved (also replaces a corrupt one).
+  : > "$(dirname "$CACHE")/.rk-staged-$IDENTITY"
 fi
 # Verify generated architecture and archive on macOS. This is not a device launch.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# Static layout/Mach-O/framework/resource checks (host-test stubs set RK_SKIP_IPA_VERIFY=1).
+if [[ "${RK_SKIP_IPA_VERIFY:-0}" != 1 ]]; then
+  python3 "$ROOT/scripts/verify-ipa.py" "$ROOT/dist/RecompKit-0.8.0-build10-bootstrap.ipa" --selfhost \
+    --resource fixtures --resource project-framework/Vendor/RKFx.framework/RKFx
+fi
 unzip -q "$ROOT/dist/RecompKit-0.8.0-build10-bootstrap.ipa" -d "$TMP"
 file "$TMP/Payload/RecompKit.app/RecompKit"
 xcrun vtool -show-build "$TMP/Payload/RecompKit.app/RecompKit"

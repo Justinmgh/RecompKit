@@ -1,5 +1,12 @@
 import os,sys,pathlib,zipfile,subprocess,tempfile,unittest
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+def _case_sensitive():
+    with tempfile.TemporaryDirectory() as d:
+        pathlib.Path(d,'a').touch()
+        return not pathlib.Path(d,'A').exists()
+# macOS (APFS) volumes are usually case-insensitive: case-only name pairs cannot be created there.
+CASE_SENSITIVE=_case_sensitive()
+needs_case=unittest.skipUnless(CASE_SENSITIVE,'case-only name pairs need a case-sensitive filesystem')
 class ResourceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -22,19 +29,23 @@ class ResourceTests(unittest.TestCase):
         (self.r/'Info.plist').write_text('x');(self.r/'app').write_text('x')
         os.symlink(self.r/'x.json',self.r/'link.json');os.symlink(self.r/'Assets',self.r/'LinkedDir')
         (self.r/'Assets/inner').symlink_to(self.r/'x.json')
-        (self.r/'Case').mkdir();(self.r/'Case/F').write_text('1');(self.r/'Case/f').write_text('2')
-        for c in ('../x.json','/etc/passwd','a//b','./x.json','missing','link.json','LinkedDir/b.png','Info.plist','app','Assets','Case'):
+        if CASE_SENSITIVE:(self.r/'Case').mkdir();(self.r/'Case/F').write_text('1');(self.r/'Case/f').write_text('2')
+        # 'app' vs reserved 'App' stays valid on both: the collision is checked case-insensitively.
+        for c in ('../x.json','/etc/passwd','a//b','./x.json','missing','link.json','LinkedDir/b.png','Info.plist','app','Assets')+(('Case',) if CASE_SENSITIVE else ()):
             with self.subTest(strict=c):self.assertEqual(self.run_(c).returncode,3)
         self.assertEqual(self.run_('x.json','x.json').returncode,3)
-    def test_empty_and_nonadjacent_collisions(self):
+    def test_empty_and_unsafe_names(self):
         self.assertEqual(self.run_().stdout,'bytes 0\n')
         p=self.r/'Names';p.mkdir()
-        for name in ('A','B','a'):(p/name).touch()
-        self.assertEqual(self.run_('Names').returncode,3)
-        (p/'a').unlink()
+        for name in ('A','B'):(p/name).touch()
         for name in ('A:bad','ü.txt'):
             q=p/name;q.touch()
             self.assertEqual(self.run_('Names').returncode,3);q.unlink()
+    @needs_case
+    def test_case_only_collisions(self):
+        p=self.r/'Names';p.mkdir()
+        for name in ('A','B','a'):(p/name).touch()
+        self.assertEqual(self.run_('Names').returncode,3)
         (self.r/'Dir').mkdir();(self.r/'dir').mkdir()
         (self.r/'Dir/x').touch();(self.r/'dir/y').touch()
         self.assertEqual(self.run_('Dir','dir').returncode,3)

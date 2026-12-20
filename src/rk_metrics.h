@@ -4,6 +4,10 @@
 #include <mach/task_info.h>
 #include <sys/resource.h>
 #include <stddef.h>
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#include <os/proc.h>
+#endif
 
 static NSDictionary *RKSampleProcess(void){
     NSMutableDictionary *metrics=[NSMutableDictionary dictionary];
@@ -39,4 +43,17 @@ static NSNumber *RKCPUSeconds(NSDictionary *before,NSDictionary *after){
 }
 static NSNumber *RKFreeDisk(NSString *path){
     return [NSFileManager.defaultManager attributesOfFileSystemForPath:path error:NULL][NSFileSystemFreeSize];
+}
+// Large link inputs (self-hosting): memory and storage context recorded in the build report.
+static NSDictionary *RKResourceDiagnostics(NSString *path,unsigned long long inputBytes){
+    NSMutableDictionary *d=[NSMutableDictionary dictionary];
+    d[@"physical_memory_bytes"]=@(NSProcessInfo.processInfo.physicalMemory);
+    d[@"link_input_bytes"]=@(inputBytes);
+    NSNumber *free=RKFreeDisk(path);if(free)d[@"disk_free_bytes"]=free;
+#if TARGET_OS_IOS
+    d[@"os_proc_available_memory_bytes"]=@(os_proc_available_memory());
+#endif
+    d[@"low_power_mode"]=@(NSProcessInfo.processInfo.lowPowerModeEnabled);
+    d[@"thermal_state"]=@(NSProcessInfo.processInfo.thermalState);
+    return d;
 }

@@ -5,6 +5,7 @@ spec = importlib.util.spec_from_file_location("prebuilt", ROOT / "scripts/prebui
 cache = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cache)
 KEY = "b" * 64
+ARCHIVE = b"!<arch>\n__.SYMDEF SORTED".ljust(60, b" ")
 SCRIPT = ROOT / "scripts/prepare-selfhost.py"
 
 
@@ -17,7 +18,7 @@ class SelfHostTests(unittest.TestCase):
         for name in cache.REQUIRED | {cache.LIB + "libLLVMCore.a", cache.LIB + "libLLVMSupport.a", cache.HEADERS + "nested/h.h"}:
             p = source / name
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(name.encode())
+            p.write_bytes(ARCHIVE + name.encode() if name.endswith(".a") else name.encode())
         self.toolchain = self.root / "tc"
         cache.stage(source, self.toolchain, KEY)
 
@@ -60,6 +61,59 @@ class SelfHostTests(unittest.TestCase):
         (existing / "keep").write_text("x")
         self.assertEqual(self.run_tool(existing).returncode, 2)
         self.assertEqual((existing / "keep").read_text(), "x")
+
+    def test_verifier_detects_damage(self):
+        out = self.root / "ok"
+        self.assertEqual(self.run_tool(out).returncode, 0)
+        verify = ROOT / "scripts/verify-selfhost.py"
+        run = lambda: subprocess.run([sys.executable, str(verify), str(out)], capture_output=True, text=True)
+        self.assertEqual(run().returncode, 0)
+        (out / "libs/llvm/libLLVMCore.a").write_bytes(b"not an archive")
+        r = run()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("hash mismatch", r.stderr)
+        self.assertIn("not an indexed archive", r.stderr)
+        (out / "extra.txt").write_text("x")
+        (out / "link").symlink_to(out / "extra.txt")
+        r = run()
+        self.assertIn("unlocked file: extra.txt", r.stderr)
+        self.assertIn("symlink: link", r.stderr)
+
+    def test_non_archive_library_refused_before_publish(self):
+        (self.toolchain / "llvm-ios-build/lib/libLLVMCore.a").write_bytes(b"junk")
+        out = self.root / "bad"
+        self.assertNotEqual(self.run_tool(out).returncode, 0)
+        self.assertFalse(out.exists())
+
+    def test_samples_export_and_flag_parity_with_package_script(self):
+        lib = self.root / "libfactor.a"
+        lib.write_bytes(ARCHIVE)
+        fw = self.root / "RKFx.framework"
+        fw.mkdir()
+        (fw / "RKFx").write_bytes(b"x")
+        (fw / "Info.plist").write_text("x")
+        out = self.root / "with-samples"
+        r = subprocess.run([sys.executable, str(SCRIPT), str(self.toolchain), KEY, str(out),
+                            "--samples-archive", str(lib), "--samples-framework", str(fw)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((out / "samples/project-framework/recompkit.json").is_file())
+        self.assertTrue((out / "samples/project-library/libs/libfactor.a").is_file())
+        self.assertNotEqual(subprocess.run([sys.executable, str(SCRIPT), str(self.toolchain), KEY, str(self.root / "x"),
+                                            "--samples-archive", str(lib)], capture_output=True).returncode, 0)
+        # The app builder and the Linux packager must link the same system frameworks and libraries.
+        build = (ROOT / "src/rk_project_build.h").read_text()
+        package = (ROOT / "scripts/package-linux.sh").read_text()
+        import re
+        manifest = json.loads((out / "recompkit.json").read_text())
+        for fwk in re.findall(r"-framework (\w+)", package):
+            self.assertIn(fwk, manifest["frameworks"])
+        for flag in ("-lSystem", "-lobjc", "-lc++"):
+            self.assertIn(flag, package)
+            self.assertIn('@"%s"' % flag, build)
+        # Archive order: objects, then source archives, then prebuilt archives, then frameworks, then -l.
+        self.assertLess(build.index("[args addObjectsFromArray:objects]"), build.index("[args addObjectsFromArray:builtLibraries]"))
+        self.assertLess(build.index("[args addObjectsFromArray:builtLibraries]"), build.index('@"-framework"'))
+        self.assertLess(build.index('@"-framework"'), build.index('@"-lSystem"'))
 
 
 if __name__ == "__main__":

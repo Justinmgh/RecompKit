@@ -71,7 +71,11 @@ jobs:
         id: prebuilt
         with:
           path: ${{ runner.temp }}/rk-prebuilt/${{ steps.toolchain.outputs.identity }}
-          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}
+          # Never an exact hit: restore-keys picks the newest entry, so a corrupt entry is
+          # superseded by a later verified save instead of being immutable.
+          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}-
       - name: Host regression tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Compile bootstrap
@@ -80,12 +84,17 @@ jobs:
           mkdir -p dist
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           ./scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+      - name: Detect newly staged prebuilt toolchain
+        id: staged
+        if: success()
+        run: |
+          if [ -f "$RK_PREBUILT_ROOT/.rk-staged-${{ steps.toolchain.outputs.identity }}" ]; then echo "staged=true" >> "$GITHUB_OUTPUT"; else echo "staged=false" >> "$GITHUB_OUTPUT"; fi
       - name: Save verified prebuilt toolchain
-        if: success() && steps.prebuilt.outputs.cache-hit != 'true'
+        if: success() && steps.staged.outputs.staged == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/rk-prebuilt/${{ steps.toolchain.outputs.identity }}
-          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}
+          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Save compiler cache even after a build failure
         if: always() && steps.cache.outcome == 'success'
         uses: actions/cache/save@v4

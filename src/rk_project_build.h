@@ -79,6 +79,21 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                 [libraries addObject:library.path];
             }
             report[@"static_libraries"]=libraryInfo;
+            unsigned long long total=0;
+            for(NSString *path in libraries){
+                NSNumber *size=nil;
+                [[NSURL fileURLWithPath:path] getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+                total+=size.unsignedLongLongValue;
+            }
+            NSDictionary *diagnostics=RKResourceDiagnostics(project.path,total);
+            report[@"resource_diagnostics"]=diagnostics;
+            unsigned long long freeBytes=[diagnostics[@"disk_free_bytes"] unsignedLongLongValue];
+            // Link output, object cache growth and the IPA need space; stop before a mid-link failure.
+            if(diagnostics[@"disk_free_bytes"]&&freeBytes<(256ULL<<20)){
+                fprintf(stderr,"Only %llu MiB free storage; at least 256 MiB is required to link and package.\n",freeBytes>>20);return 11;
+            }
+            if(total>(512ULL<<20)||(diagnostics[@"disk_free_bytes"]&&freeBytes<(1ULL<<30)))
+                fprintf(stderr,"Warning: %llu MiB of static link input and %llu MiB free storage; the link may be slow or fail under memory pressure.\n",total>>20,freeBytes>>20);
             return 0;
         });
         NSMutableDictionary<NSString *,NSString *> *objectBySource=[NSMutableDictionary dictionary];
