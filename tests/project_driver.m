@@ -135,6 +135,16 @@ int main(void){
             for(NSDictionary *bad in badTargets){v2[@"library_targets"]=@[bad];writeManifest(root,v2);check(!RKLoadProjectManifest(root,&why),"reject invalid schema 2 target");}
             [d removeObjectForKey:@"library_targets"];
             [fm removeItemAtURL:[root URLByAppendingPathComponent:@"t.c"] error:NULL];
+            // Resources: schema 2 app manifests only; safe relative files/directories.
+            NSURL *resDir=[root URLByAppendingPathComponent:@"Assets" isDirectory:YES];
+            check([fm createDirectoryAtURL:resDir withIntermediateDirectories:YES attributes:nil error:NULL],"create resources");
+            writeText([resDir URLByAppendingPathComponent:@"a.txt"],@"x");
+            NSMutableDictionary *res=[d mutableCopy];res[@"schema"]=@2;res[@"resources"]=@[@"Assets",@"a.c"];writeManifest(root,res);
+            check([RKLoadProjectManifest(root,&why)[@"resources"] count]==2,"schema 2 resources");
+            res[@"schema"]=@1;writeManifest(root,res);check(!RKLoadProjectManifest(root,&why),"schema 1 rejects resources");
+            res[@"schema"]=@2;
+            for(id bad in @[@[@"../a.c"],@[@"Assets",@"assets"],@[@"missing"],@[@3],@"Assets"]){res[@"resources"]=bad;writeManifest(root,res);check(!RKLoadProjectManifest(root,&why),"reject invalid resources");}
+            [fm removeItemAtURL:resDir error:NULL];
             d[@"sources"]=@[@"../a.c"];writeManifest(root,d);
             check(!RKLoadProjectManifest(root,&why),"reject traversal");
             d[@"sources"]=@[@"a.c",@"a.c"];writeManifest(root,d);

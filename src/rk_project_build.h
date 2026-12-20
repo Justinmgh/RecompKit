@@ -248,8 +248,29 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSString *baseName=[NSString stringWithFormat:@"Payload/%@.app/",name];
             NSString *execEntry=[baseName stringByAppendingString:name],*plistEntry=[baseName stringByAppendingString:@"Info.plist"];
             NSURL *temp=[root URLByAppendingPathComponent:@"package.partial"];
-            rk_zip_entry entries[]={{execEntry.UTF8String,binary.fileSystemRepresentation},{plistEntry.UTF8String,plist.fileSystemRepresentation}};
-            if(rk_zip_store(temp.fileSystemRepresentation,entries,2))return 8;
+            // Resources are copied verbatim (project-relative paths) into the app bundle root.
+            NSArray *resourcePaths=manifest[@"resources"]?:@[];
+            const char **relative=calloc(resourcePaths.count+1,sizeof(*relative));
+            if(!relative)return 8;
+            for(NSUInteger i=0;i<resourcePaths.count;i++)relative[i]=[resourcePaths[i] UTF8String];
+            const char *reserved[]={"Info.plist",name.UTF8String,"_CodeSignature","embedded.mobileprovision","SC_Info"};
+            rk_resource *found=NULL;size_t foundCount=0;unsigned long long foundBytes=0;
+            int resourceRc=rk_resources_collect(project.fileSystemRepresentation,relative,resourcePaths.count,reserved,5,&found,&foundCount,&foundBytes);
+            free(relative);
+            if(resourceRc){fprintf(stderr,"Resources rejected: unsafe, linked, reserved, duplicate or over-limit entries.\n");return 8;}
+            NSMutableArray<NSString *> *entryNames=[NSMutableArray arrayWithObjects:execEntry,plistEntry,nil];
+            rk_zip_entry *entries=calloc(foundCount+2,sizeof(*entries));
+            if(!entries){rk_resources_free(found,foundCount);return 8;}
+            entries[0]=(rk_zip_entry){execEntry.UTF8String,binary.fileSystemRepresentation};
+            entries[1]=(rk_zip_entry){plistEntry.UTF8String,plist.fileSystemRepresentation};
+            for(size_t i=0;i<foundCount;i++){
+                [entryNames addObject:[baseName stringByAppendingString:[NSString stringWithUTF8String:found[i].name]]];
+                entries[i+2]=(rk_zip_entry){entryNames.lastObject.UTF8String,found[i].path};
+            }
+            report[@"resource_files"]=@(foundCount);report[@"resource_bytes"]=@(foundBytes);
+            int zipRc=rk_zip_store(temp.fileSystemRepresentation,entries,foundCount+2);
+            free(entries);rk_resources_free(found,foundCount);
+            if(zipRc){[fm removeItemAtURL:temp error:NULL];return 8;}
             NSString *hash=RKFileSHA256(temp);
             if(!hash||![fm moveItemAtURL:temp toURL:candidate error:NULL]){
                 [fm removeItemAtURL:temp error:NULL];return 8;
