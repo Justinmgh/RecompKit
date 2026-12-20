@@ -234,6 +234,7 @@ class ConverterTests(unittest.TestCase):
         base=dict(library_targets=['Base=a.c','App=b.cpp'])
         self.assertEqual([t['name'] for t in self.convert(**base)['library_targets']],['Base','App'])
         d=self.convert(target_deps=['App=Base'],**base)
+        self.assertEqual(d['sources'],['m.c'])
         self.assertEqual([t['name'] for t in d['library_targets']],['App','Base'])
         for bad in (['App=Base','Base=App'],['App=App'],['App=Missing'],['Nope=Base'],['App=']):
             with self.subTest(bad=bad),self.assertRaises(ValueError):self.convert(target_deps=bad,**base)
