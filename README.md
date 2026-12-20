@@ -1,7 +1,9 @@
 # RecompKit — v0.7.0 project builder prototype
 Native ARM64 C/C++/Objective-C compilation on iPadOS without Henge, a VM, jailbreak, or JIT for compilation. The first end-to-end device build was verified on an iPad on 2026-12-19 (build 4): all 14 build-suite steps passed, the exported IPA was structurally checked, and the tester confirmed successful installation and launch with the expected result. The sample took 1.54 seconds; this is not a benchmark for a large project.
 
-## Project builder (v0.7.0 — build 9 source milestone; build 8 device validation)
+## Project builder (v0.8.0 — Build 10 candidate; Build 9 device validation)
+
+Build 10 adds raw app resources to schema 2 manifests. ResourceExample validates nested and root files using two native static library targets. See [Build 10 acceptance](docs/BUILD10.md).
 Copy your own source folder into RecompKit > Projects, add a declarative recompkit.json, load the SDK and open Projects. The bundled Example, LibraryExample and LargeExample are created without overwriting user files. v0.4.0 accepts ordered indexed ARM64 iOS static archives, shows process CPU/memory/disk samples, and adds a bounded LRU object cache with a clear action. See [Build 6 acceptance and static library guide](docs/BUILD6.md). Compilation is serial; completed objects are cached across launches using preprocessed content and compiler/settings identity. Rerun interrupted builds to reuse completed objects. See [manifest guide and device acceptance](docs/MANIFEST.md). A restricted host-side compile database converter prepares manifests; no arbitrary shell execution or general CMake execution yet. Build 7 adds deterministic indexed static archive creation, ordered source-library targets, an isolated device cache-policy test, and larger/recovery fixtures. See [Build 7 acceptance](docs/BUILD7.md).
 
 Device test on 2026-12-19: cold build 1.048 s (0 hits, 4 misses, 4 writes); warm build ~0.603 s (4 hits); header edit ~0.641 s (3 hits, 1 miss), and the tester confirmed the resulting app displayed the expected 96. Durations for warm/edit runs are sums of rounded log stages. These are sample results, not large-project benchmarks. Build 7 confirmed reuse after repairing a source error; forced termination remains untested.
@@ -39,7 +41,7 @@ Use a persistent filesystem; avoid paths with spaces for upstream Makefile compa
 
     ./scripts/package-linux.sh /path/to/iPhoneOS.sdk /path/to/ios-compiler
 
-Output: dist/RecompKit-0.7.0-build9-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Copy your authorized entire SDK folder to Files > On My iPad > RecompKit > SDK (aliases: iPhoneOS-SDK, iPhoneOS.sdk). Tap **Load SDK from RecompKit folder** in build 9. This uses the SDK in place and bypasses the document picker. SDKSettings.json must be directly inside the folder. Browse SDK folder remains optional. No game data or certificates are included.
+Output: dist/RecompKit-0.8.0-build10-bootstrap.ipa. Sign it using your usual tool before installing. The bootstrap includes Clang resource headers, not the Apple SDK. Copy your authorized entire SDK folder to Files > On My iPad > RecompKit > SDK (aliases: iPhoneOS-SDK, iPhoneOS.sdk). Tap **Load SDK from RecompKit folder** in build 9. This uses the SDK in place and bypasses the document picker. SDKSettings.json must be directly inside the folder. Browse SDK folder remains optional. No game data or certificates are included.
 
 ## One-pass device acceptance checklist
 1. Install bootstrap IPA, launch with JIT off; confirm the title shows build 9. Copy the SDK into RecompKit’s Documents folder in Files and tap Load SDK from RecompKit folder. Check the log for SDK selected.
