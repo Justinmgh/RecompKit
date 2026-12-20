@@ -82,20 +82,43 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             return 0;
         });
         NSMutableDictionary<NSString *,NSString *> *objectBySource=[NSMutableDictionary dictionary];
-        NSArray *common=@[clang,@"-target",@"arm64-apple-ios16.0",@"-isysroot",sdk.path,@"-resource-dir",resourceDir,
-                          [@"-O" stringByAppendingString:manifest[@"optimization"]],@"-fno-modules"];
-        NSMutableArray *ppFlags=[NSMutableArray array];
-        for(NSString *include in manifest[@"include_dirs"]){
-            NSURL *dir=RKProjectChild(project,include,YES);
-            if(!dir){*result=@"Include directory disappeared.";return nil;}
-            [ppFlags addObjectsFromArray:@[@"-I",dir.path]];
-        }
-        NSDictionary *defines=manifest[@"defines"];
-        for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
-            [ppFlags addObject:[NSString stringWithFormat:@"-D%@=%@",key,defines[key]]];
+        // Effective per-source settings: app sources use the top level; schema 2 targets may
+        // override optimization, add include dirs after the shared ones and override defines.
+        // Every setting ends up in the argument list that feeds the cache key.
+        NSMutableArray<NSString *> *optimizationFor=[NSMutableArray array];
+        NSMutableArray<NSArray *> *ppFlagsFor=[NSMutableArray array];
+        __block NSString *settingsFailure=nil;
+        NSString *(^includeFailure)(NSMutableArray *,NSArray *)=^NSString *(NSMutableArray *flags,NSArray *dirs){
+            for(NSString *include in dirs){
+                NSURL *dir=RKProjectChild(project,include,YES);
+                if(!dir)return @"Include directory disappeared.";
+                [flags addObjectsFromArray:@[@"-I",dir.path]];
+            }
+            return nil;
+        };
+        void (^addSettings)(NSDictionary *,NSUInteger)=^(NSDictionary *target,NSUInteger count){
+            NSMutableArray *flags=[NSMutableArray array];
+            NSString *failure=includeFailure(flags,manifest[@"include_dirs"]);
+            if(!failure&&target[@"include_dirs"])failure=includeFailure(flags,target[@"include_dirs"]);
+            NSMutableDictionary *defines=[manifest[@"defines"] mutableCopy];
+            [defines addEntriesFromDictionary:target[@"defines"]?:@{}];
+            for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
+                [flags addObject:[NSString stringWithFormat:@"-D%@=%@",key,defines[key]]];
+            if(failure&&!settingsFailure)settingsFailure=failure;
+            for(NSUInteger n=0;n<count;n++){
+                [optimizationFor addObject:target[@"optimization"]?:manifest[@"optimization"]];
+                [ppFlagsFor addObject:flags];
+            }
+        };
+        addSettings(@{},[sources count]);
+        for(NSDictionary *target in targets)addSettings(target,[target[@"sources"] count]);
+        if(settingsFailure){*result=settingsFailure;return nil;}
         NSString *compileFailure=nil;
         for(NSUInteger i=0;i<compileSources.count&&!rc;i++){@autoreleasepool {
             NSString *source=compileSources[i];
+            NSArray *ppFlags=ppFlagsFor[i];
+            NSArray *common=@[clang,@"-target",@"arm64-apple-ios16.0",@"-isysroot",sdk.path,@"-resource-dir",resourceDir,
+                              [@"-O" stringByAppendingString:optimizationFor[i]],@"-fno-modules"];
             NSURL *input=RKProjectChild(project,source,NO);
             if(!input){compileFailure=[NSString stringWithFormat:@"Source disappeared: %@",source];break;}
             NSString *lang=RKSourceLanguage(source),*preLanguage=RKPreprocessedLanguage(lang);

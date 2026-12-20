@@ -91,6 +91,28 @@ NSString *RKSourceLanguage(NSString *source) {
 NSString *RKPreprocessedLanguage(NSString *language) {
     return @{@"c":@"cpp-output",@"c++":@"c++-cpp-output",@"objective-c":@"objective-c-cpp-output",@"objective-c++":@"objective-c++-cpp-output"}[language];
 }
+// Shared by the top level and (schema 2) library targets. Returns an error or nil.
+static NSString *CheckIncludes(id includes, NSURL *root) {
+    if (![includes isKindOfClass:NSArray.class] || [includes count]>128)
+        return @"include_dirs must be an array of up to 128 directories.";
+    for (id path in includes) if (!RKProjectChild(root,path,YES))
+        return [NSString stringWithFormat:@"Invalid or missing include directory: %@",path];
+    return nil;
+}
+static NSString *CheckDefines(id defines) {
+    if (![defines isKindOfClass:NSDictionary.class] || [defines count]>128)
+        return @"defines must be an object with up to 128 entries.";
+    for (id key in defines) {
+        id v=defines[key];
+        if (!Match(key,@"\\A[A-Za-z_][A-Za-z0-9_]*\\z",128) || ![v isKindOfClass:NSString.class] ||
+            [v length]>1024 || [v rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
+            return @"Invalid macro name or value (use strings).";
+    }
+    return nil;
+}
+static BOOL ValidOptimization(id optimization) {
+    return [optimization isKindOfClass:NSString.class] && [@[@"0",@"1",@"2",@"3",@"s",@"z"] containsObject:optimization];
+}
 static NSDictionary *Reject(NSString **diagnostic, NSString *reason) {
     if (diagnostic) *diagnostic=reason;
     return nil;
@@ -109,8 +131,9 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
-    if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || ![d[@"schema"] isEqual:@1])
-        return Reject(diagnostic,@"Manifest schema must be 1.");
+    if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
+        return Reject(diagnostic,@"Manifest schema must be 1 or 2.");
+    BOOL v2=[d[@"schema"] isEqual:@2];
     if (!Match(d[@"name"],@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64) ||
         !Match(d[@"bundle_id"],@"\\A[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+\\z",128))
         return Reject(diagnostic,@"Invalid name or reverse-DNS bundle_id.");
@@ -137,8 +160,15 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         return Reject(diagnostic,@"library_targets requires an app and at most 32 entries.");
     NSMutableSet *targetNames=[NSMutableSet set];
     for(id item in targets){
-        if(![item isKindOfClass:NSDictionary.class]||[item count]!=2)
-            return Reject(diagnostic,@"Each library target must have only name and sources.");
+        if(![item isKindOfClass:NSDictionary.class]||(!v2&&[item count]!=2))
+            return Reject(diagnostic,@"Each library target must have only name and sources (per-target settings require schema 2).");
+        NSSet *targetKeys=[NSSet setWithArray:@[@"name",@"sources",@"include_dirs",@"defines",@"optimization"]];
+        for(NSString *key in item)if(![targetKeys containsObject:key])
+            return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported library target key: %@",key]);
+        if(item[@"include_dirs"]){NSString *why=CheckIncludes(item[@"include_dirs"],root);if(why)return Reject(diagnostic,why);}
+        if(item[@"defines"]){NSString *why=CheckDefines(item[@"defines"]);if(why)return Reject(diagnostic,why);}
+        if(item[@"optimization"]&&!ValidOptimization(item[@"optimization"]))
+            return Reject(diagnostic,@"Target optimization must be 0, 1, 2, 3, s or z as a string.");
         id targetName=item[@"name"],targetSources=item[@"sources"];
         if(!Match(targetName,@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64)||
            [targetNames containsObject:[targetName lowercaseString]]||
@@ -152,21 +182,13 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         }
     }
     NSArray *includes=d[@"include_dirs"]?:@[];
-    if (![includes isKindOfClass:NSArray.class] || includes.count>128)
-        return Reject(diagnostic,@"include_dirs must be an array of up to 128 directories.");
-    for (id path in includes) if (!RKProjectChild(root,path,YES))
-        return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing include directory: %@",path]);
+    NSString *why=CheckIncludes(includes,root);
+    if (why) return Reject(diagnostic,why);
     NSDictionary *defines=d[@"defines"]?:@{};
-    if (![defines isKindOfClass:NSDictionary.class] || defines.count>128)
-        return Reject(diagnostic,@"defines must be an object with up to 128 entries.");
-    for (id key in defines) {
-        id v=defines[key];
-        if (!Match(key,@"\\A[A-Za-z_][A-Za-z0-9_]*\\z",128) || ![v isKindOfClass:NSString.class] ||
-            [v length]>1024 || [v rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location!=NSNotFound)
-            return Reject(diagnostic,@"Invalid macro name or value (use strings).");
-    }
+    why=CheckDefines(defines);
+    if (why) return Reject(diagnostic,why);
     id optimization=d[@"optimization"]?:@"1";
-    if (![@[@"0",@"1",@"2",@"3",@"s",@"z"] containsObject:optimization])
+    if (!ValidOptimization(optimization))
         return Reject(diagnostic,@"optimization must be 0, 1, 2, 3, s or z as a string.");
     NSArray *frameworks=d[@"frameworks"]?:(archive?@[]:@[@"UIKit",@"Foundation"]);
     if (![frameworks isKindOfClass:NSArray.class] || frameworks.count>32||(archive&&frameworks.count))
@@ -180,7 +202,7 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         if(!Relative(library)||![[[library pathExtension] lowercaseString] isEqualToString:@"a"]||!RKProjectChild(root,library,NO))
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid or missing static library: %@",library]);
     }
-    return @{@"schema":@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
+    return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
              @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets};
 }
 static NSString *Hex(unsigned char *bytes) {
