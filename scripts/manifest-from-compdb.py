@@ -14,7 +14,8 @@ import unicodedata
 LANG={'.c':'c','.cc':'c++','.cpp':'c++','.cxx':'c++','.m':'objc','.mm':'objc++'}
 
 COMPILER=re.compile(r'(?:clang|clang\+\+|cc|c\+\+)(?:-[0-9]+)?')
-# Flags CMake commonly emits that do not change generated code on this target.
+# Flags deliberately omitted by the manifest subset: debug info, warnings,
+# diagnostic formatting, and PIC (the iOS target already uses PIC).
 NEUTRAL=re.compile(r'-(?:g[0-3]?|pipe|fPIC|w|Wall|Wextra|Wpedantic|Werror|W[a-z][a-z0-9+-]*(?:=[A-Za-z0-9_,+-]+)?|fcolor-diagnostics|fno-color-diagnostics|fdiagnostics-color(?:=[a-z]+)?)')
 MAX_DATABASE_BYTES=64*1024*1024
 
@@ -90,6 +91,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         lang=LANG.get(pathlib.Path(source).suffix.lower())
         if not lang or source in sources:raise ValueError(f'unsupported or duplicate source: {source}')
         sources.append(source)
+        if len(sources)>512:raise ValueError('compile database must contain 1–512 commands after exclusions')
         argv=entry.get('arguments')
         if argv is None:argv=shlex.split(entry['command'],posix=True)
         if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):
@@ -155,7 +157,6 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
             raise ValueError(f'{source}: per-file optimization/includes/defines differ; manifest v1 requires common settings')
         common=settings
     if common is None:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
-    if len(sources)>512:raise ValueError('compile database must contain 1–512 commands')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
     data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=sources,
@@ -172,6 +173,7 @@ def main():
     parser.add_argument('--bundle-id',required=True)
     parser.add_argument('--framework',action='append')
     parser.add_argument('--static-library',action='append',default=[])
+    parser.epilog='The manifest omits debug information, warning policy, and diagnostic formatting; -isystem becomes a normal include path.'
     parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
     args=parser.parse_args()
     try:
