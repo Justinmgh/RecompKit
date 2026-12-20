@@ -45,6 +45,24 @@ class JournalRobustnessTests(JournalTests):
             r=subprocess.run([sys.executable,str(ROOT/'scripts/read-build-journal.py'),str(p)],capture_output=True)
         self.assertEqual(r.returncode,2);self.assertNotIn(b'Traceback',r.stderr)
 
+    def test_nested_valid_stage_rejected_before_serialization(self):
+        import subprocess,sys
+        for depth in (33,980,995):
+            raw=(b'{"event":"start","step_index":0,"step":{"name":"x","status":"running","nested":'
+                 +b'['*depth+b'0'+b']'*depth+b'}}\n')
+            with self.subTest(depth=depth):
+                with self.assertRaisesRegex(ValueError,'nested too deeply'):
+                    self.read(raw)
+                with tempfile.TemporaryDirectory() as d:
+                    p=pathlib.Path(d)/'s';p.write_bytes(raw)
+                    r=subprocess.run([sys.executable,str(ROOT/'scripts/read-build-journal.py'),str(p)],capture_output=True)
+                    self.assertEqual(r.returncode,2)
+                    self.assertNotIn(b'Traceback',r.stderr)
+
+    def test_maximum_app_source_record_count(self):
+        data=b''.join(record('start',i,'running')+record('finish',i,'passed') for i in range(4132))
+        self.assertEqual(self.read(data)['completed_stages'],4132)
+
     def test_total_and_record_count_limits(self):
         from unittest.mock import patch
         raw=record('start',0,'running')+record('finish',0,'passed')
