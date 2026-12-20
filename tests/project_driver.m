@@ -116,6 +116,25 @@ int main(void){
             check(valid&&!why,"valid project");
             check([valid[@"optimization"] isEqual:@"1"],"optimization default");
             check([RKPreprocessedLanguage(RKSourceLanguage(@"main.mm")) isEqual:@"objective-c++-cpp-output"],"ObjC++ language");
+            // Manifest v2: per-target settings; v1 stays strict.
+            NSURL *incDir=[root URLByAppendingPathComponent:@"extra" isDirectory:YES];
+            check([fm createDirectoryAtURL:incDir withIntermediateDirectories:YES attributes:nil error:NULL],"create extra include");
+            writeText([root URLByAppendingPathComponent:@"t.c"],@"int t=1;");
+            NSMutableDictionary *v2=[d mutableCopy];v2[@"schema"]=@2;
+            NSDictionary *target=@{@"name":@"Core",@"sources":@[@"t.c"],@"optimization":@"s",@"include_dirs":@[@"extra"],@"defines":@{@"MODE":@"2"}};
+            v2[@"library_targets"]=@[target];writeManifest(root,v2);
+            NSDictionary *loaded=RKLoadProjectManifest(root,&why);
+            check(loaded&&[loaded[@"schema"] isEqual:@2]&&[loaded[@"library_targets"][0][@"optimization"] isEqual:@"s"],"schema 2 target settings");
+            d[@"library_targets"]=@[target];writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"schema 1 rejects target settings");
+            NSDictionary *plain=@{@"name":@"Core",@"sources":@[@"t.c"]};
+            d[@"library_targets"]=@[plain];writeManifest(root,d);
+            check(RKLoadProjectManifest(root,&why),"schema 1 plain target still valid");
+            NSArray *badTargets=@[@{@"name":@"Core",@"sources":@[@"t.c"],@"optimization":@3},@{@"name":@"Core",@"sources":@[@"t.c"],@"include_dirs":@[@"../x"]},
+                @{@"name":@"Core",@"sources":@[@"t.c"],@"defines":@{@"bad-key":@"x"}},@{@"name":@"Core",@"sources":@[@"t.c"],@"flags":@[@"-x"]}];
+            for(NSDictionary *bad in badTargets){v2[@"library_targets"]=@[bad];writeManifest(root,v2);check(!RKLoadProjectManifest(root,&why),"reject invalid schema 2 target");}
+            [d removeObjectForKey:@"library_targets"];
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"t.c"] error:NULL];
             d[@"sources"]=@[@"../a.c"];writeManifest(root,d);
             check(!RKLoadProjectManifest(root,&why),"reject traversal");
             d[@"sources"]=@[@"a.c",@"a.c"];writeManifest(root,d);

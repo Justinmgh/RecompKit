@@ -67,7 +67,7 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app"):
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
@@ -89,7 +89,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if not isinstance(entries,list) or not all(isinstance(e,dict) for e in entries):
         raise ValueError('compile database must be a list of objects')
     notes=notes if notes is not None else []
-    sources=[];seen=set();common=None;skipped=0
+    sources=[];seen=set();common=None;skipped=0;per_source={}
     for entry in entries:
         if not isinstance(entry.get('directory'),str) or not isinstance(entry.get('file'),str):
             raise ValueError('each command needs string directory and file')
@@ -162,10 +162,12 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         includes=includes+[d for d in system if d not in includes]
         if len(includes)>128:raise ValueError('up to 128 include directories are supported')
         settings=(opts,includes,defines)
+        per_source[source]=settings
+        if per_target_settings:continue
         if common is not None and settings!=common:
-            raise ValueError(f'{source}: per-file optimization/includes/defines differ; manifest v1 requires common settings')
+            raise ValueError(f'{source}: per-file optimization/includes/defines differ; manifest v1 requires common settings (use --per-target-settings with --library-target for schema 2)')
         common=settings
-    if common is None:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
+    if not sources:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
     grouped=[dict(name=n,sources=[]) for n,_ in target_specs];app_sources=[]
@@ -176,7 +178,31 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         else:app_sources.append(source)
     if not app_sources:raise ValueError("no main product sources remain")
     if any(not t["sources"] or len(t["sources"])>512 for t in grouped):raise ValueError("each library target must contain 1–512 sources")
-    data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=app_sources,
+    schema=1
+    if per_target_settings:
+        if not grouped:raise ValueError("--per-target-settings requires --library-target")
+        def group_settings(group_sources,label):
+            found=per_source[group_sources[0]]
+            for source in group_sources:
+                if per_source[source]!=found:
+                    raise ValueError(f'{source}: optimization/includes/defines differ within {label}')
+            return found
+        common=group_settings(app_sources,"the app")
+        for target in grouped:
+            opts,incs,defs=group_settings(target["sources"],"library target "+target["name"])
+            # Schema 2 targets extend the app include list and override or add defines only.
+            if incs[:len(common[1])]!=common[1]:
+                raise ValueError(f'library target {target["name"]}: include directories must start with the app include directories')
+            if any(k not in defs for k in common[2]):
+                raise ValueError(f'library target {target["name"]}: cannot drop an app-level define')
+            extra_inc=incs[len(common[1]):]
+            extra_def={k:v for k,v in defs.items() if common[2].get(k)!=v}
+            if opts!=common[0]:target["optimization"]=opts
+            if extra_inc:target["include_dirs"]=extra_inc
+            if extra_def:target["defines"]=extra_def
+            if len(set(extra_inc))!=len(extra_inc):raise ValueError("duplicate target include directory")
+        schema=2
+    data=dict(schema=schema,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=app_sources,
                 optimization=common[0],include_dirs=common[1],defines=common[2],
                 frameworks=frameworks,static_libraries=libs)
     if grouped:data["library_targets"]=grouped
@@ -196,6 +222,7 @@ def main():
     parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
     parser.add_argument('--library-target',action='append',default=[],metavar='NAME=GLOB',help='ordered source archive target; patterns must be disjoint')
     parser.add_argument('--product-type',choices=['app','static_library'],default='app')
+    parser.add_argument('--per-target-settings',action='store_true',help='emit manifest schema 2 with optimization/include/define overrides per --library-target')
     args=parser.parse_args()
     try:
         database=args.compile_database
@@ -205,7 +232,7 @@ def main():
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
         notes=[]
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type)
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings)
         for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2

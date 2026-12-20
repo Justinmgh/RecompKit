@@ -156,4 +156,25 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(d['product_type'],'static_library')
         self.assertEqual(d['frameworks'],[])
         with self.assertRaises(ValueError):self.convert(product_type='static_library')
+    def test_per_target_settings_schema2(self):
+        self.entries[1]['arguments']=['clang','-c','b.cpp','-std=c++20','-Os','-Iinc','-Iextra','-DVALUE=8','-DONLY=1','-o','b.o']
+        (self.root/'extra').mkdir()
+        with self.assertRaises(ValueError):self.convert(library_targets=['Math=*.cpp'])  # v1 stays strict
+        d=self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.assertEqual(d['schema'],2)
+        self.assertEqual((d['optimization'],d['include_dirs'],d['defines']),('2',['inc'],{'VALUE':'7'}))
+        self.assertEqual(d['library_targets'],[dict(name='Math',sources=['b.cpp'],optimization='s',include_dirs=['extra'],defines={'VALUE':'8','ONLY':'1'})])
+    def test_per_target_settings_equal_stays_minimal(self):
+        d=self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.assertEqual(d['library_targets'],[dict(name='Math',sources=['b.cpp'])])
+    def test_per_target_settings_rejections(self):
+        with self.assertRaises(ValueError):self.convert(per_target_settings=True)  # needs targets
+        self.entries[1]['arguments']=['clang','-c','b.cpp','-std=c++20','-O2','-DVALUE=7','-o','b.o']  # drops -Iinc
+        with self.assertRaises(ValueError):self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+        self.entries[1]['arguments']=['clang','-c','b.cpp','-std=c++20','-O2','-Iinc','-o','b.o']  # drops define
+        with self.assertRaises(ValueError):self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
+    def test_per_target_settings_divergence_within_group(self):
+        (self.root/'c.cpp').touch()
+        self.entries.append(dict(directory=str(self.root),file='c.cpp',arguments=['clang','-c','c.cpp','-std=c++20','-O0','-Iinc','-DVALUE=7','-o','c.o']))
+        with self.assertRaises(ValueError):self.convert(library_targets=['Math=*.cpp'],per_target_settings=True)
 if __name__=='__main__':unittest.main()

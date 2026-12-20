@@ -16,3 +16,10 @@ Warm builds spend ~64% of time in `-E` (0.467 of 0.734 s, build 6). Skipping it 
 
 ## Per-library-target compiler settings
 Manifest v1 shares optimization/includes/defines across all targets; loader requires exactly `name`+`sources` per target and the converter rejects divergent per-file settings. Proposed v2 (needs coordination, touches `rk_project.m`/`rk_project_build.h`): optional per-target `include_dirs`, `defines`, `optimization` validated with the same limits; cache keys already include the full flag set, so no invalidation changes are needed. Keep the converter group-wise: derive settings per `--library-target` and reject divergence only within a group.
+
+## Manifest schema 2 (implemented, Foundation parts not yet run on Apple)
+- `schema` may be 1 or 2. Schema 1 is unchanged: library targets have exactly `name` and `sources`.
+- Schema 2 targets may add `optimization`, `include_dirs` (appended after the shared ones) and `defines` (override/add to the shared ones). Validation and limits are shared with the top level.
+- The effective flags of every source feed the existing object cache key (`-O` level, `-I`, `-D`), so no key change is needed; changing a target setting invalidates only that target's objects.
+- Converter: `--per-target-settings` (requires `--library-target`) groups sources and emits schema 2. Settings must be uniform inside each group; a target may not drop app includes or defines. Without the flag, divergent settings are still rejected.
+- Verification: Python converter tests (Linux). `tests/project_driver.m` loader cases and the build-driver change are **not executed** here; the macOS preflight must run them. No device test.
