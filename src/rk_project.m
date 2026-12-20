@@ -122,12 +122,14 @@ static NSDictionary *Reject(NSString **diagnostic, NSString *reason) {
 }
 NSString *RKValidateEmbeddedFrameworks(NSURL *root, NSArray<NSString *> *relative, NSDictionary **details) {
     NSMutableDictionary *info=[NSMutableDictionary dictionary];
+    if(relative.count>16)return @"Too many embedded frameworks.";
     NSMutableArray<NSString *> *stems=[NSMutableArray array];
+    NSMutableSet<NSString *> *foldedStems=[NSMutableSet set];
     NSMutableArray<NSArray *> *dependencies=[NSMutableArray array];
     for(NSString *path in relative){
         NSURL *dir=RKProjectChild(root,path,YES);
         NSString *stem=[path.lastPathComponent stringByDeletingPathExtension];
-        if(!dir||![path.pathExtension isEqualToString:@"framework"]||[stems containsObject:stem])
+        if(!dir||![path.pathExtension isEqualToString:@"framework"]||[foldedStems containsObject:stem.lowercaseString])
             return [NSString stringWithFormat:@"Invalid, linked, missing or duplicate embedded framework: %@",path];
         rk_dylib_info dylib;
         int rc=rk_framework_check(dir.fileSystemRepresentation,&dylib);
@@ -139,15 +141,24 @@ NSString *RKValidateEmbeddedFrameworks(NSURL *root, NSArray<NSString *> *relativ
             return [NSString stringWithFormat:@"%@: Info.plist must be a plist with CFBundleExecutable=%@ and CFBundlePackageType=FMWK.",path,stem];
         NSMutableArray *deps=[NSMutableArray array];
         for(unsigned i=0;i<dylib.dep_count;i++)[deps addObject:@(dylib.deps[i])];
-        [stems addObject:stem];[dependencies addObject:deps];
+        [stems addObject:stem];[foldedStems addObject:stem.lowercaseString];[dependencies addObject:deps];
         info[stem]=@{@"path":path,@"install_name":@(dylib.install_name),@"minos":@(dylib.minos),@"signed":@(dylib.has_signature!=0),@"dependencies":deps};
     }
     const char *names[16];
-    if(stems.count>16)return @"Too many embedded frameworks.";
     for(NSUInteger i=0;i<stems.count;i++)names[i]=stems[i].UTF8String;
     for(NSUInteger i=0;i<stems.count;i++)for(NSString *dep in dependencies[i])
         if(!rk_framework_dep_ok(dep.UTF8String,names,stems.count))
             return [NSString stringWithFormat:@"%@ depends on %@, which is neither a system library nor another embedded framework. Add that framework or use a static build.",stems[i],dep];
+    // Validate the entire bundle tree, not just its executable and plist,
+    // before spending time compiling or linking.
+    if(relative.count){
+        const char *paths[16];
+        for(NSUInteger i=0;i<relative.count;i++)paths[i]=relative[i].UTF8String;
+        rk_resource *found=NULL;size_t count=0;
+        int rc=rk_resources_collect(root.fileSystemRepresentation,paths,relative.count,NULL,0,&found,&count,NULL);
+        rk_resources_free(found,count);
+        if(rc)return @"Embedded frameworks contain unsafe, linked, colliding or over-limit files.";
+    }
     if(details)*details=info;
     return nil;
 }
