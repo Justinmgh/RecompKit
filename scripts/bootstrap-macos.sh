@@ -12,33 +12,49 @@ done
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 test -f "$SDK/SDKSettings.json" && test -f "$SDK/System/Library/Frameworks/UIKit.framework/UIKit.tbd"
-# Use separate build trees for different Xcode versions/SDK paths and adapter revisions.
-# Cache compilation outputs via ccache, never reuse stale CMake state across configurations.
-IDENTITY="$( { xcodebuild -version; printf '%s\n' "$SDK" "$SDK_VERSION" "$PIN" "$(uname -m)"; shasum -a 256 "$ROOT/scripts/adapt_upstream.py"; } | shasum -a 256 | cut -c1-16 )"
+# Exact toolchain identity, independent of RecompKit application sources.
+# The pinned upstream recipe fixes LLVM 22.1.8; changing the recipe or adapter
+# invalidates the cache. No prefix/fuzzy reuse of compiled libraries.
+export PATH="$(dirname "$(xcrun --find clang)"):$PATH"
+IDENTITY="$( { xcodebuild -version; clang --version; cmake --version; ninja --version; printf '%s\n' "$SDK" "$SDK_VERSION" "$PIN" "$(uname -m)"; shasum -a 256 < "$SDK/SDKSettings.json"; shasum -a 256 < "$ROOT/scripts/adapt_upstream.py"; shasum -a 256 < "$ROOT/scripts/bootstrap-macos.sh"; shasum -a 256 < "$ROOT/scripts/prebuilt-toolchain.py"; } | shasum -a 256 | cut -d' ' -f1 )"
+if [[ "${1:-}" == --identity && $# == 1 ]]; then printf '%s\n' "$IDENTITY"; exit 0; fi
+if [[ $# != 0 ]]; then echo "Usage: $0 [--identity]" >&2; exit 2; fi
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
+CACHE="${RK_PREBUILT_ROOT:-$WORK/prebuilt}/$IDENTITY"
 UP="$WORK/ios-compiler-$IDENTITY"
-if [ ! -d "$UP/.git" ]; then git clone https://github.com/mezyqq/ios-compiler.git "$UP"; fi
-git -C "$UP" checkout --detach "$PIN"
-python3 "$ROOT/scripts/adapt_upstream.py" --platform macos "$UP/build-llvm.sh" "$UP/build-recompkit.sh"
 export RK_SDK="$SDK" J="${J:-3}" RK_CACHE_LAUNCHER=""
 if command -v ccache >/dev/null; then
   export RK_CACHE_LAUNCHER="$(command -v ccache)"
 fi
-# Apple's host toolchain. The embedded LLD itself comes from LLVM.
-export PATH="$(dirname "$(xcrun --find clang)"):$PATH"
 echo "Build identity $IDENTITY, iPhoneOS SDK $SDK_VERSION, host $(uname -m), jobs $J"
 df -h "$WORK"
-# Run the same cheap Apple checks as the standalone workflow before LLVM.
-bash "$ROOT/scripts/preflight-macos.sh" "$UP"
-bash -n "$UP/build-recompkit.sh"
-(cd "$UP" && bash build-recompkit.sh && make SDK="$SDK")
-R="$UP/llvm-ios-build/lib/clang/22/include"
-if ! test -f "$R/arm_neon.h"; then
-  ninja -C "$UP/llvm-ios-build" clang-resource-headers
+# Always run the actual Apple preflight, even when skipping the expensive LLVM build.
+if [[ "${RK_FORCE_LLVM:-0}" != 1 ]] && python3 "$ROOT/scripts/prebuilt-toolchain.py" verify "$CACHE" "$IDENTITY"; then
+  echo "Verified prebuilt LLVM cache hit"
+  bash "$ROOT/scripts/preflight-macos.sh"
+  PACKAGE_SOURCE="$CACHE"
+else
+  echo "LLVM cache miss or forced rebuild"
+  if [ ! -d "$UP/.git" ]; then git clone https://github.com/mezyqq/ios-compiler.git "$UP"; fi
+  git -C "$UP" checkout --detach "$PIN"
+  python3 "$ROOT/scripts/adapt_upstream.py" --platform macos "$UP/build-llvm.sh" "$UP/build-recompkit.sh"
+  bash "$ROOT/scripts/preflight-macos.sh" "$UP"
+  bash -n "$UP/build-recompkit.sh"
+  (cd "$UP" && bash build-recompkit.sh && make SDK="$SDK")
+  R="$UP/llvm-ios-build/lib/clang/22/include"
+  if ! test -f "$R/arm_neon.h"; then
+    ninja -C "$UP/llvm-ios-build" clang-resource-headers
+  fi
+  test -f "$R/arm_neon.h" || { echo "LLVM resource headers absent" >&2; exit 1; }
+  PACKAGE_SOURCE="$UP"
 fi
-test -f "$R/arm_neon.h" || { echo "LLVM resource headers absent"; exit 1; }
 export RK_CC="$(xcrun --find clang)" RK_LINKER="$(xcrun --find ld)"
-"$ROOT/scripts/package-linux.sh" "$SDK" "$UP"
+"$ROOT/scripts/package-linux.sh" "$SDK" "$PACKAGE_SOURCE"
+# Publish only after a successful link/package. Cached binaries stay in trusted
+# build storage, never in the repository or a public release.
+if [[ "$PACKAGE_SOURCE" == "$UP" ]]; then
+  python3 "$ROOT/scripts/prebuilt-toolchain.py" stage "$CACHE" "$IDENTITY" --source "$UP"
+fi
 # Verify generated architecture and archive on macOS. This is not a device launch.
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 unzip -q "$ROOT/dist/RecompKit-0.8.0-build10-bootstrap.ipa" -d "$TMP"
