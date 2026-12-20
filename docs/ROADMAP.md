@@ -18,7 +18,14 @@
 ## Build 8 scope
 - One in-memory cache index per serial build, verified restores, LRU updates and independent final disk statistics.
 - Cooperative stage-boundary stop; deterministic 12-object checkpoint via project context menu; per-phase timing and outside-stage overhead.
-- Build 8 requires macOS Objective-C regression tests and device acceptance. CMake import extension and upstream concurrency review remain separate tasks; no parallel compiler invocations enabled.
+- Build 8 passed 15/15 self-test and 526/526 warm project stages; 260/260 hits, 2.556 s, 245.95 MiB sampled footprint; tester confirmed output 3072. Forced process termination remains unverified. CMake flag subset merged; no parallel compiler invocations enabled.
+
+## Build 9 scope
+- Append-only per-stage journal with periodic full JSON snapshots and final report; host journal inspection.
+- Separate timing for preprocessed hashes and diagnostic writing; unchanged content hashing for correctness.
+- 2,048 total app sources, maximum 512 members per archive, 1,024-source stress project with four ordered archives.
+- Explicit ordered library-target patterns and standalone archive product in restricted host compile-database converter; no arbitrary commands or automatic CMake dependency discovery.
+- Build 9 Apple/device validation pending; compiler concurrency remains a separate research task.
 
 ## Stop/go criteria
 Milestone 1's installed device-generated IPA gate is satisfied for the tested iPad and sample. Do not generalize to other devices, SDKs or projects without testing. Do not promise parallel builds or background operation until proven. SDK import is a real risk: provider access, headers, symlinks, version, runtime stubs and license terms. A runtime may require compiler-rt builtins later. LLD recovery may require app restart. No JIT is necessary for generating files; JIT execution is out of scope. Signing is a separate step, not a bypass.

@@ -74,8 +74,8 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         return Reject(diagnostic,@"product_type must be app or static_library.");
     BOOL archive=[product isEqual:@"static_library"];
     NSArray *sources=d[@"sources"];
-    if (![sources isKindOfClass:NSArray.class] || !sources.count || sources.count>512)
-        return Reject(diagnostic,@"sources must list 1–512 project source paths.");
+    if (![sources isKindOfClass:NSArray.class] || !sources.count || sources.count>(archive?512:2048))
+        return Reject(diagnostic,@"sources must list 1–2048 app sources or 1–512 standalone archive sources.");
     NSMutableSet *seen=[NSMutableSet set];
     for (id source in sources) {
         if (!Relative(source) || !RKSourceLanguage(source) || !RKProjectChild(root,source,NO) || [seen containsObject:source])
@@ -92,8 +92,8 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
         id targetName=item[@"name"],targetSources=item[@"sources"];
         if(!Match(targetName,@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64)||
            [targetNames containsObject:[targetName lowercaseString]]||
-           ![targetSources isKindOfClass:NSArray.class]||![targetSources count]||[targetSources count]>512-seen.count)
-            return Reject(diagnostic,@"Invalid library target name, duplicate name or total source limit (512).");
+           ![targetSources isKindOfClass:NSArray.class]||![targetSources count]||[targetSources count]>512||[targetSources count]>2048-seen.count)
+            return Reject(diagnostic,@"Invalid library target name, duplicate name or archive member limit (512) or total app source limit (2048).");
         [targetNames addObject:[targetName lowercaseString]];
         for(id source in targetSources){
             if(!Relative(source)||!RKSourceLanguage(source)||!RKProjectChild(root,source,NO)||[seen containsObject:source])

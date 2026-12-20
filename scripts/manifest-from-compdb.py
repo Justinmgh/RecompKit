@@ -67,12 +67,21 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None):
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app"):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
     if bundle_id.lower() in ('dev.recompkit.builder','dev.recompkit.localtest'):
         raise ValueError('reserved RecompKit bundle identifier')
+    if product_type not in ("app","static_library"):raise ValueError("invalid product type")
+    if product_type=="static_library" and (frameworks or libraries or library_targets):raise ValueError("static library output cannot have link inputs or targets")
+    if len(library_targets)>32:raise ValueError("at most 32 library targets")
+    target_specs=[];target_names=set()
+    for spec in library_targets:
+        name_part,sep,pattern=spec.partition("=")
+        if not sep or not pattern or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}",name_part) or name_part.lower() in target_names:
+            raise ValueError(f"invalid or duplicate library target: {spec}")
+        target_names.add(name_part.lower());target_specs.append((name_part,pattern))
     if len(frameworks)>32 or len(libraries)>128:
         raise ValueError('frameworks and static libraries limited to 32 and 128 entries respectively')
     for f in frameworks:
@@ -80,7 +89,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if not isinstance(entries,list) or not all(isinstance(e,dict) for e in entries):
         raise ValueError('compile database must be a list of objects')
     notes=notes if notes is not None else []
-    sources=[];common=None;skipped=0
+    sources=[];seen=set();common=None;skipped=0
     for entry in entries:
         if not isinstance(entry.get('directory'),str) or not isinstance(entry.get('file'),str):
             raise ValueError('each command needs string directory and file')
@@ -89,9 +98,9 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
         source=relative(root,directory,entry['file'])
         if any(fnmatch.fnmatchcase(source,pattern) for pattern in exclude):skipped+=1;continue
         lang=LANG.get(pathlib.Path(source).suffix.lower())
-        if not lang or source in sources:raise ValueError(f'unsupported or duplicate source: {source}')
-        sources.append(source)
-        if len(sources)>512:raise ValueError('compile database must contain 1–512 commands after exclusions')
+        if not lang or source in seen:raise ValueError(f'unsupported or duplicate source: {source}')
+        sources.append(source);seen.add(source)
+        if len(sources)>(512 if product_type=="static_library" else 2048):raise ValueError("source limit exceeded after exclusions")
         argv=entry.get('arguments')
         if argv is None:argv=shlex.split(entry['command'],posix=True)
         if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):
@@ -159,9 +168,19 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     if common is None:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
-    data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=sources,
+    grouped=[dict(name=n,sources=[]) for n,_ in target_specs];app_sources=[]
+    for source in sources:
+        matches=[i for i,(_,pattern) in enumerate(target_specs) if fnmatch.fnmatchcase(source,pattern)]
+        if len(matches)>1:raise ValueError(f"source matches multiple library targets: {source}")
+        if matches:grouped[matches[0]]["sources"].append(source)
+        else:app_sources.append(source)
+    if not app_sources:raise ValueError("no main product sources remain")
+    if any(not t["sources"] or len(t["sources"])>512 for t in grouped):raise ValueError("each library target must contain 1–512 sources")
+    data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=app_sources,
                 optimization=common[0],include_dirs=common[1],defines=common[2],
                 frameworks=frameworks,static_libraries=libs)
+    if grouped:data["library_targets"]=grouped
+    if product_type!="app":data["product_type"]=product_type
     serialize_manifest(data)
     return data
 
@@ -175,6 +194,8 @@ def main():
     parser.add_argument('--static-library',action='append',default=[])
     parser.epilog='The manifest omits debug information, warning policy, and diagnostic formatting; -isystem becomes a normal include path.'
     parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
+    parser.add_argument('--library-target',action='append',default=[],metavar='NAME=GLOB',help='ordered source archive target; patterns must be disjoint')
+    parser.add_argument('--product-type',choices=['app','static_library'],default='app')
     args=parser.parse_args()
     try:
         database=args.compile_database
@@ -184,7 +205,7 @@ def main():
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
         notes=[]
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework or ['UIKit','Foundation'],args.static_library,args.exclude,notes)
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type)
         for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2

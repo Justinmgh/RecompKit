@@ -85,6 +85,20 @@ int main(void){
             check(!RKLoadProjectManifest(root,&why),"reject nested targets on standalone archive");
             [d removeObjectForKey:@"library_targets"];[d removeObjectForKey:@"product_type"];
             writeManifest(root,d);check(RKLoadProjectManifest(root,&why)!=nil,"legacy manifest remains valid");
+            NSMutableArray *many=[NSMutableArray arrayWithObject:@"a.c"];
+            for(NSUInteger i=0;i<1023;i++){
+                NSString *file=[NSString stringWithFormat:@"stress%lu.c",(unsigned long)i];
+                writeText([root URLByAppendingPathComponent:file],@"int x;");
+                [many addObject:file];
+            }
+            d[@"sources"]=many;writeManifest(root,d);
+            check(RKLoadProjectManifest(root,&why)!=nil,"1024-source app accepted");
+            d[@"product_type"]=@"static_library";writeManifest(root,d);
+            check(!RKLoadProjectManifest(root,&why),"standalone archive still capped at 512");
+            [d removeObjectForKey:@"product_type"];d[@"sources"]=@[@"a.c"];
+            d[@"library_targets"]=@[@{@"name":@"TooMany",@"sources":[many subarrayWithRange:NSMakeRange(1,513)]}];
+            writeManifest(root,d);check(!RKLoadProjectManifest(root,&why),"source library member cap");
+            [d removeObjectForKey:@"library_targets"];writeManifest(root,d);
             NSString *k=RKCacheKey(@[@"abc",@"def"]);
             check(k.length==64&&![k isEqual:RKCacheKey(@[@"ab",@"cdef"])],"framed cache key");
             check(![k isEqual:RKCacheKey(@[@"abc",@"changed"])],"changed input changes key");

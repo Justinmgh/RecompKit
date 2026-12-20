@@ -145,4 +145,15 @@ class ConverterTests(unittest.TestCase):
         with db.open('wb') as f:f.truncate(64*1024*1024+1)
         result=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(db),'--name','Example','--bundle-id','dev.test.example'],capture_output=True)
         self.assertEqual(result.returncode,2);self.assertIn(b'64 MiB',result.stderr)
+    def test_ordered_library_targets(self):
+        d=self.convert(library_targets=['Math=*.cpp'])
+        self.assertEqual(d['sources'],['a.c'])
+        self.assertEqual(d['library_targets'],[dict(name='Math',sources=['b.cpp'])])
+        for specs in (['L=*','M=*.cpp'], ['L=*.missing'], ['L=*'], ['L=*.cpp','l=*.c']):
+            with self.subTest(specs=specs),self.assertRaises(ValueError):self.convert(library_targets=specs)
+    def test_archive_product(self):
+        d=self.convert(frameworks=[],product_type='static_library')
+        self.assertEqual(d['product_type'],'static_library')
+        self.assertEqual(d['frameworks'],[])
+        with self.assertRaises(ValueError):self.convert(product_type='static_library')
 if __name__=='__main__':unittest.main()
