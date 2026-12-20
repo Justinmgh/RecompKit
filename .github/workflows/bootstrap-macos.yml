@@ -39,7 +39,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Configure compiler cache
-        run: echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+        run: |
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "RK_PREBUILT_ROOT=$RUNNER_TEMP/rk-prebuilt" >> "$GITHUB_ENV"
       - name: Select available Xcode and verify SDK
         run: |
           xcodebuild -version
@@ -55,6 +57,17 @@ jobs:
           key: rk-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             rk-ccache-v2-${{ runner.os }}-${{ runner.arch }}-
+      - name: Compute exact prebuilt toolchain identity
+        id: toolchain
+        run: |
+          identity="$(bash scripts/bootstrap-macos.sh --identity)"
+          [[ "$identity" =~ ^[0-9a-f]{64}$ ]]
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: prebuilt
+        with:
+          path: ${{ runner.temp }}/rk-prebuilt/${{ steps.toolchain.outputs.identity }}
+          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}
       - name: Host regression tests
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Compile bootstrap
@@ -63,6 +76,12 @@ jobs:
           mkdir -p dist
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE"
           ./scripts/bootstrap-macos.sh 2>&1 | tee dist/bootstrap.log
+      - name: Save verified prebuilt toolchain
+        if: success() && steps.prebuilt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/rk-prebuilt/${{ steps.toolchain.outputs.identity }}
+          key: rk-prebuilt-v1-${{ steps.toolchain.outputs.identity }}
       - name: Save compiler cache even after a build failure
         if: always() && steps.cache.outcome == 'success'
         uses: actions/cache/save@v4
