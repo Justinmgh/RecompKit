@@ -40,9 +40,37 @@ static NSString *digest(NSString *path) {
     for(size_t i=0;i<sizeof(md);i++)[hex appendFormat:@"%02x",md[i]];
     return hex;
 }
+// A compact append-only journal preserves each stage boundary. Full JSON
+// snapshots are bounded to periodic checkpoints and the final outcome.
 static BOOL saveReport(NSMutableDictionary *report,NSURL *url){
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    report[@"report_snapshot_writes"]=@([report[@"report_snapshot_writes"] unsignedIntegerValue]+1);
     NSData *d=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
-    return d&&[d writeToURL:url options:NSDataWritingAtomic error:nil];
+    BOOL ok=d&&[d writeToURL:url options:NSDataWritingAtomic error:nil];
+    report[@"report_snapshot_seconds"]=@([report[@"report_snapshot_seconds"] doubleValue]+NSProcessInfo.processInfo.systemUptime-start);
+    return ok;
+}
+static BOOL journalStage(NSMutableDictionary *report,NSURL *url,NSDictionary *step,NSString *event){
+    NSMutableDictionary *counters=[NSMutableDictionary dictionary];
+    for(NSString *key in @[@"cache_hits",@"cache_misses",@"cache_writes",@"cache_store_failures",@"completed_translation_units"]){
+        if(report[key])counters[key]=report[key];
+    }
+    NSDictionary *record=@{@"event":event,@"step_index":@([report[@"steps"] count]-1),@"step":step,@"counters":counters};
+    NSData *data=[NSJSONSerialization dataWithJSONObject:record options:0 error:NULL];
+    if(!data)return NO;
+    NSMutableData *line=[data mutableCopy];[line appendBytes:"\n" length:1];
+    NSURL *journal=[[url URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"stages.ndjson"];
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    FILE *f=fopen(journal.fileSystemRepresentation,"ab");
+    if(!f)return NO;
+    BOOL ok=fwrite(line.bytes,1,line.length,f)==line.length;
+    if(fclose(f)!=0)ok=NO;
+    if(ok){
+        report[@"journal_records"]=@([report[@"journal_records"] unsignedIntegerValue]+1);
+        report[@"journal_bytes"]=@([report[@"journal_bytes"] unsignedLongLongValue]+line.length);
+        report[@"journal_write_seconds"]=@([report[@"journal_write_seconds"] doubleValue]+NSProcessInfo.processInfo.systemUptime-start);
+    }
+    return ok;
 }
 // Tiny disposable cache exercises the same eviction and clear APIs on-device.
 static int RKCachePolicyTest(NSURL *root,NSMutableDictionary *report){
@@ -80,7 +108,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     }
     NSMutableArray *steps=report[@"steps"];
     NSMutableDictionary *step=[@{@"name":name,@"status":@"running"} mutableCopy];
-    [steps addObject:step];if(!saveReport(report,url))return 126;
+    [steps addObject:step];if(!journalStage(report,url,step,@"start"))return 126;
     fprintf(stderr,"\n== %s ==\n",name.UTF8String);fflush(stderr);
     [[NSNotificationCenter defaultCenter] postNotificationName:@"RKBuildStage" object:nil userInfo:@{@"name":name}];
     NSDictionary *before=RKSampleProcess();RKRecordMemorySample(report,before);
@@ -92,7 +120,9 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     step[@"seconds"]=@(NSProcessInfo.processInfo.systemUptime-start);
     step[@"exit_code"]=@(rc);step[@"status"]=rc?@"failed":@"passed";
     fprintf(stderr,"exit=%d (%.3fs)\n",rc,[step[@"seconds"] doubleValue]);fflush(stderr);
-    return saveReport(report,url)?rc:126;
+    if(!journalStage(report,url,step,@"finish"))return 126;
+    if((rc||steps.count%64==0)&&!saveReport(report,url))return 126;
+    return rc;
 }
 #include "rk_project_build.h"
 @interface RKController : UIViewController <UIDocumentPickerDelegate>
@@ -146,7 +176,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         NSURL *projects=[documents URLByAppendingPathComponent:@"Projects" isDirectory:YES];
         NSURL *fixtures=[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"project-example" isDirectory:YES];
         if(!RKInstallExample(projects,fixtures,&exampleError))[self append:exampleError?:@"Cannot prepare Example project."];
-        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"ResumeExample":@"project-resume"};
+        NSDictionary *bundled=@{@"LibraryExample":@"project-library",@"LargeExample":@"project-large",@"ArchiveExample":@"project-archive",@"SourceLibraryExample":@"project-source-library",@"ScaleExample":@"project-scale",@"StressExample":@"project-stress",@"ResumeExample":@"project-resume"};
         for(NSString *folder in bundled){
             NSString *resource=bundled[folder];
             if(!RKInstallBundledProject(projects,[NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:resource isDirectory:YES],folder,&exampleError))
@@ -271,7 +301,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     NSProcessInfo *pi=NSProcessInfo.processInfo;
     NSMutableDictionary *report=[@{@"schema":@1,@"recompkit":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]?:@"unknown",@"sdk":self.sdkVersion?:@"unknown",@"sdk_source":self.sdkIsLocal?@"local_documents":@"document_picker",@"app_build":[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"]?:@"unknown",
        @"compiler":([NSString stringWithUTF8String:ioscc_version()?:"unknown"]?:@"unknown"),@"os":pi.operatingSystemVersionString,@"physical_memory_bytes":@(pi.physicalMemory),
-       @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",
+       @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",@"journal_file":@"stages.ndjson",@"snapshot_interval_stages":@64,
        @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
     if(self.checkpointLimit)report[@"checkpoint_limit"]=@(self.checkpointLimit);
     NSTimeInterval started=pi.systemUptime;
@@ -396,6 +426,8 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)exportDiagnostics {
     NSMutableArray *files=[NSMutableArray array];if(self.lastReport)[files addObject:self.lastReport];if(self.lastLog)[files addObject:self.lastLog];
+    NSURL *journal=[[(self.lastReport?:self.lastLog) URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"stages.ndjson"];
+    if(journal&&[NSFileManager.defaultManager fileExistsAtPath:journal.path])[files addObject:journal];
     if(!files.count)return;
     UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];a.popoverPresentationController.sourceView=self.diagnosticsButton;[self presentViewController:a animated:YES completion:nil];
 }
