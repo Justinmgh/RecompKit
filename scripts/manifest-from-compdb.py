@@ -67,7 +67,7 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False):
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None, library_targets=(), product_type="app", per_target_settings=False, resources=()):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
@@ -207,10 +207,27 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
                 frameworks=frameworks,static_libraries=libs)
     if grouped:data["library_targets"]=grouped
     if product_type!="app":data["product_type"]=product_type
+    if resources:
+        if product_type!='app' or len(resources)>64:raise ValueError('resources require an app with at most 64 entries')
+        paths=[]
+        for resource in resources:
+            path=pathlib.Path(resource)
+            if path.is_absolute():raise ValueError('resources must be project-relative')
+            raw=path.as_posix()
+            if raw!=resource or any(part in ('','.','..') for part in resource.split('/')):
+                raise ValueError('invalid resource path')
+            rel=relative(root,root,resource,(root/path).is_dir())
+            if not rel.isascii() or any(ord(c)<32 or ord(c)>=127 for c in rel):
+                raise ValueError('resource paths must be printable ASCII')
+            if rel.lower() in [x.lower() for x in paths]:raise ValueError('duplicate resource')
+            if rel.split('/')[0].lower() in {'info.plist',name.lower(),'_codesignature','embedded.mobileprovision','sc_info'}:
+                raise ValueError('reserved resource name')
+            paths.append(rel)
+        data.update(schema=2,resources=paths)
     serialize_manifest(data)
     return data
 
-def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False):
+def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), library_targets=(), product_type="app", per_target_settings=False, resources=()):
     """Collect first blocker per command, then check full-project settings if possible.
 
     This is read-only diagnostics, not a way to relax the strict converter.
@@ -238,7 +255,7 @@ def audit(root, entries, name, bundle_id, frameworks, libraries, exclude=(), lib
     project_error=None;notes=[]
     if not blockers:
         try:
-            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings)
+            convert(root,entries,name,bundle_id,frameworks,libraries,exclude,notes,library_targets,product_type,per_target_settings,resources)
         except (OSError,ValueError,TypeError,KeyError) as e:
             project_error=str(e)
     return dict(schema=1,commands=len(entries),supported_commands=supported,excluded_commands=skipped,
@@ -259,6 +276,7 @@ def main():
     parser.add_argument('--product-type',choices=['app','static_library'],default='app')
     parser.add_argument('--per-target-settings',action='store_true',help='emit manifest schema 2 with optimization/include/define overrides per --library-target')
     parser.add_argument('--audit',action='store_true',help='report first blocker per command and full-project compatibility; no manifest is emitted')
+    parser.add_argument("--resource",action="append",default=[],help="project-relative file/directory for schema 2 app packaging")
     args=parser.parse_args()
     try:
         database=args.compile_database
@@ -268,11 +286,11 @@ def main():
         if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
         entries=json.loads(raw.decode('utf-8'))
         if args.audit:
-            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings)
+            result=audit(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,args.library_target,args.product_type,args.per_target_settings,args.resource)
             sys.stdout.write(json.dumps(result,indent=2,ensure_ascii=True)+'\n')
             return 0 if result['compatible'] else 2
         notes=[]
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings)
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework if args.framework is not None else (['UIKit','Foundation'] if args.product_type=='app' else []),args.static_library,args.exclude,notes,args.library_target,args.product_type,args.per_target_settings,args.resource)
         for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2
