@@ -39,6 +39,16 @@ class ConverterTests(unittest.TestCase):
         data=json.loads(result.stdout);self.assertEqual(data['supported_commands'],2)
         self.assertIsNone(data['command_blockers'][0]['file']);self.assertFalse(data['compatible'])
 
+    def test_resources_conversion_and_audit(self):
+        (self.root/'Assets').mkdir();(self.root/'config.txt').write_text('ok')
+        result=self.convert(resources=['Assets','config.txt'])
+        self.assertEqual(result['schema'],2);self.assertEqual(result['resources'],['Assets','config.txt'])
+        self.assertTrue(self.audit(resources=['Assets'])['compatible'])
+        for bad in ('../config.txt','missing','./config.txt','Info.plist'):
+            with self.subTest(path=bad), self.assertRaises((ValueError,OSError)):
+                self.convert(resources=[bad])
+        with self.assertRaises(ValueError):self.convert(resources=['Assets','Assets'])
+        self.assertFalse(self.audit(resources=['missing'])['compatible'])
     def test_supported(self):
         d=self.convert();self.assertEqual(d['sources'],['a.c','b.cpp']);self.assertEqual(d['defines'],{'VALUE':'7'});self.assertEqual(d['include_dirs'],['inc'])
     def test_reject_raw_flag(self):
