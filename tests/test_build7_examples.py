@@ -55,6 +55,15 @@ class Build7Examples(unittest.TestCase):
         self.assertEqual(len(set(all_sources)),260)
         libs=[self.host_archive(p,t['name'],t['sources']) for t in m['library_targets']]
         self.link_host_app(p,m,libs,b'3072\n')
+    def test_1024_source_stress_fixture(self):
+        p,m=self.manifest('project-stress')
+        all_sources=m['sources']+[s for t in m['library_targets'] for s in t['sources']]
+        self.assertEqual(len(all_sources),1024)
+        self.assertEqual(len(set(all_sources)),1024)
+        self.assertEqual([len(t['sources']) for t in m['library_targets']],[255]*4)
+        # Verify the generated sum and archive linking on a real host compiler.
+        libs=[self.host_archive(p,t['name'],t['sources']) for t in m['library_targets']]
+        self.link_host_app(p,m,libs,b'12240\n')
     def test_intentional_failure_is_last_and_repairable(self):
         p,m=self.manifest('project-resume')
         self.assertEqual(len(m['sources']),13)
