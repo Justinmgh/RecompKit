@@ -48,11 +48,12 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         *result=@"Cannot create project build workspace.";return nil;
     }
     NSUInteger pending=0;
-    BOOL cacheReady=RKPrepareObjectCache(cache,&pending);
+    RKObjectCacheSession *cacheSession=[RKObjectCacheSession openCache:cache budget:512ull*1024*1024 evict:YES recoverPending:YES removed:&pending];
+    BOOL cacheReady=cacheSession!=nil;
     report[@"cache_recovery"]=@{@"available":@(cacheReady),@"pending_directories_removed":@(pending)};
     if(cacheReady)[cache setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:NULL];
     else cache=nil;
-    report[@"cache_before"]=RKObjectCacheStats(cache);
+    report[@"cache_before"]=[cacheSession stats]?:@{@"available":@NO};
     @try {
         __block NSString *compilerHash=nil;
         int rc=stage(@"Project and compiler preflight",report,reportURL,^int{
@@ -118,7 +119,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSString *key=RKCacheKey(keyFields);
             if(!key){compileFailure=@"Cannot compute object cache key.";break;}
             rc=stage([@"Object: " stringByAppendingString:source],report,reportURL,^int{
-                if(cache&&RKRestoreObject(cache,key,obj)){
+                if([cacheSession restoreKey:key to:obj]){
                     report[@"cache_hits"]=@([report[@"cache_hits"] unsignedIntegerValue]+1);
                     report[@"completed_translation_units"]=@(i+1);
                     fprintf(stderr,"cache hit\n");return 0;
@@ -133,8 +134,8 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
                    ![obj getResourceValue:&objectSize forKey:NSURLFileSizeKey error:NULL]||!objectSize.unsignedLongLongValue){
                     fprintf(stderr,"Compiler did not produce a nonempty regular object.\n");return 5;
                 }
-                if(cache){
-                    NSString *counter=RKStoreObject(cache,key,obj)?@"cache_writes":@"cache_store_failures";
+                if(cacheSession){
+                    NSString *counter=[cacheSession storeKey:key object:obj]?@"cache_writes":@"cache_store_failures";
                     report[counter]=@([report[counter] unsignedIntegerValue]+1);
                 }
                 report[@"completed_translation_units"]=@(i+1);
@@ -143,6 +144,12 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             [fm removeItemAtURL:pre error:NULL];
             if(!rc){
                 objectBySource[source]=obj.path;
+                NSUInteger checkpoint=[report[@"checkpoint_limit"] unsignedIntegerValue];
+                if(checkpoint&&i+1==checkpoint){
+                    report[@"stop_reason"]=@"checkpoint_test";
+                    fprintf(stderr,"Checkpoint reached after %lu objects.\n",(unsigned long)(i+1));
+                    saveReport(report,reportURL);rc=125;
+                }
             }
         }}
         if(compileFailure){*result=compileFailure;return nil;}
@@ -229,6 +236,13 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         return candidate;
     } @finally {
         report[@"cache_after"]=RKObjectCacheStats(cache);
+        NSMutableDictionary *indexStats=[[cacheSession stats] mutableCopy]?:[@{@"available":@NO} mutableCopy];
+        NSDictionary *diskStats=report[@"cache_after"];
+        if([indexStats[@"available"] boolValue]&&[diskStats[@"available"] boolValue]){
+            indexStats[@"matches_disk"]=@([indexStats[@"bytes"] isEqual:diskStats[@"bytes"]]&&
+                [indexStats[@"entries"] isEqual:diskStats[@"entries"]]);
+        }
+        report[@"cache_index"]=indexStats;
         [fm removeItemAtURL:work error:NULL];
     }
 }
