@@ -2,6 +2,7 @@
 """Translate a deliberately small, explicit compile_commands.json subset.
 Never executes compile commands; link dependencies must be supplied separately."""
 import argparse
+import fnmatch
 import json
 import pathlib
 import re
@@ -11,6 +12,11 @@ import stat
 import unicodedata
 
 LANG={'.c':'c','.cc':'c++','.cpp':'c++','.cxx':'c++','.m':'objc','.mm':'objc++'}
+
+COMPILER=re.compile(r'(?:clang|clang\+\+|cc|c\+\+)(?:-[0-9]+)?')
+# Flags CMake commonly emits that do not change generated code on this target.
+NEUTRAL=re.compile(r'-(?:g[0-3]?|pipe|fPIC|w|Wall|Wextra|Wpedantic|Werror|W[a-z][a-z0-9+-]*(?:=[A-Za-z0-9_,+-]+)?|fcolor-diagnostics|fno-color-diagnostics|fdiagnostics-color(?:=[a-z]+)?)')
+MAX_DATABASE_BYTES=64*1024*1024
 
 def utf16_length(value):
     return len(value.encode('utf-16-le'))//2
@@ -60,7 +66,7 @@ def serialize_manifest(data):
         raise ValueError('manifest exceeds 1 MiB')
     return payload
 
-def convert(root, entries, name, bundle_id, frameworks, libraries):
+def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), notes=None):
     root=pathlib.Path(root).resolve(strict=True)
     if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}',name) or len(bundle_id)>128 or not re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+',bundle_id):
         raise ValueError('invalid product name or bundle ID')
@@ -70,13 +76,17 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
         raise ValueError('frameworks and static libraries limited to 32 and 128 entries respectively')
     for f in frameworks:
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}',f):raise ValueError(f'invalid framework: {f}')
-    if not isinstance(entries,list) or not 1<=len(entries)<=512:
-        raise ValueError('compile database must contain 1–512 commands')
-    sources=[];common=None
+    if not isinstance(entries,list) or not all(isinstance(e,dict) for e in entries):
+        raise ValueError('compile database must be a list of objects')
+    notes=notes if notes is not None else []
+    sources=[];common=None;skipped=0
     for entry in entries:
+        if not isinstance(entry.get('directory'),str) or not isinstance(entry.get('file'),str):
+            raise ValueError('each command needs string directory and file')
         directory=pathlib.Path(entry['directory'])
         if not directory.is_absolute():raise ValueError('command directory must be absolute')
         source=relative(root,directory,entry['file'])
+        if any(fnmatch.fnmatchcase(source,pattern) for pattern in exclude):skipped+=1;continue
         lang=LANG.get(pathlib.Path(source).suffix.lower())
         if not lang or source in sources:raise ValueError(f'unsupported or duplicate source: {source}')
         sources.append(source)
@@ -84,9 +94,9 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
         if argv is None:argv=shlex.split(entry['command'],posix=True)
         if not isinstance(argv,list) or not argv or not all(isinstance(x,str) for x in argv):
             raise ValueError('invalid command arguments')
-        if pathlib.Path(argv[0]).name not in ('clang','clang++','cc','c++'):
+        if not COMPILER.fullmatch(pathlib.Path(argv[0]).name):
             raise ValueError('only direct compiler commands are supported')
-        opts='0';includes=[];defines={};standard=None;arc=False;input_seen=False;c_seen=False
+        opts='0';includes=[];system=[];defines={};standard=None;arc=False;input_seen=False;c_seen=False
         i=1
         while i<len(argv):
             a=argv[i];i+=1
@@ -99,16 +109,28 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
                 if a=='-arch' and value!='arm64':raise ValueError('incompatible architecture')
                 if a=='-isysroot' and not re.fullmatch(r'iPhoneOS[0-9.]*\.sdk',pathlib.Path(value).name):raise ValueError('not an iPhoneOS SDK')
                 continue
-            if a=='-miphoneos-version-min=16.0':continue
-            if a.startswith('-std='):standard=a[5:];continue
+            if a in ('-miphoneos-version-min=16.0','-mios-version-min=16.0'):continue
+            if a.startswith('@'):raise ValueError(f'response files are not supported: {a}')
+            if NEUTRAL.fullmatch(a):continue
+            if a.startswith('-std='):
+                standard=a[5:]
+                if standard.startswith('gnu'):
+                    raise ValueError(f'{source}: GNU extensions mode ({a}) differs from the builder; set CMAKE_C(XX)_EXTENSIONS OFF')
+                continue
             if a=='-fobjc-arc':arc=True;continue
             if a in ('-O','-O0','-O1','-O2','-O3','-Os','-Oz'):opts=a[2:] or '1';continue
-            if a in ('-I','-D'):
+            if a in ('-I','-D','-isystem'):
                 if i>=len(argv):raise ValueError(f'missing value for {a}')
                 a+=argv[i];i+=1
             if a.startswith('-I') and len(a)>2:
                 includes.append(relative(root,directory,a[2:],True))
                 if len(includes)>128:raise ValueError('up to 128 include directories are supported')
+                continue
+            if a.startswith('-isystem') and len(a)>8:
+                # System-header semantics are lost; the directory is searched as a normal include path.
+                directory_path=relative(root,directory,a[8:],True)
+                if directory_path not in system:system.append(directory_path)
+                notes.append(f'{source}: -isystem {directory_path} mapped to a normal include directory')
                 continue
             if a.startswith('-D') and len(a)>2:
                 key,sep,value=a[2:].partition('=')
@@ -126,10 +148,14 @@ def convert(root, entries, name, bundle_id, frameworks, libraries):
         required={'c':'c17','c++':'c++20','objc':None,'objc++':'c++20'}[lang]
         if standard!=required or arc!=(lang in ('objc','objc++')):
             raise ValueError(f'{source}: require explicit matching language standard and Objective-C ARC settings')
+        includes=includes+[d for d in system if d not in includes]
+        if len(includes)>128:raise ValueError('up to 128 include directories are supported')
         settings=(opts,includes,defines)
         if common is not None and settings!=common:
             raise ValueError(f'{source}: per-file optimization/includes/defines differ; manifest v1 requires common settings')
         common=settings
+    if common is None:raise ValueError('no sources remain after exclusions' if skipped else 'compile database must contain commands')
+    if len(sources)>512:raise ValueError('compile database must contain 1–512 commands')
     libs=[relative(root,root,lib) for lib in libraries]
     if any(pathlib.Path(lib).suffix.lower()!='.a' for lib in libs):raise ValueError('static library must end in .a')
     data=dict(schema=1,name=name,bundle_id=bundle_id,version='1.0',build='1',sources=sources,
@@ -146,10 +172,18 @@ def main():
     parser.add_argument('--bundle-id',required=True)
     parser.add_argument('--framework',action='append')
     parser.add_argument('--static-library',action='append',default=[])
+    parser.add_argument('--exclude',action='append',default=[],help='glob of project-relative sources to skip (e.g. "tests/*")')
     args=parser.parse_args()
     try:
-        entries=json.loads(args.compile_database.read_text())
-        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework or ['UIKit','Foundation'],args.static_library)
+        database=args.compile_database
+        if database.is_dir():database=database/'compile_commands.json'
+        with database.open('rb') as f:
+            raw=f.read(MAX_DATABASE_BYTES+1)
+        if len(raw)>MAX_DATABASE_BYTES:raise ValueError('compile database exceeds 64 MiB')
+        entries=json.loads(raw.decode('utf-8'))
+        notes=[]
+        data=convert(args.project_root,entries,args.name,args.bundle_id,args.framework or ['UIKit','Foundation'],args.static_library,args.exclude,notes)
+        for note in notes:print(f'note: {note}',file=sys.stderr)
     except (OSError,ValueError,TypeError,KeyError) as e:
         print(f'Manifest conversion refused: {e}',file=sys.stderr);return 2
     sys.stdout.write(serialize_manifest(data));return 0
