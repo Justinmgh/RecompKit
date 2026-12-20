@@ -34,3 +34,15 @@ Milestone 1's installed device-generated IPA gate is satisfied for the tested iP
 
 ## Batched test strategy (v0.2)
 The first installable bootstrap should verify compilation of four language modes, expected diagnostic failure, serial recovery, two linker invocations, object reuse, SHA-256, structural device-Mach-O validation, final IPA packaging, export and installation in one pass. Stop on failure to avoid unsafe use of a poisoned compiler/linker. Reports are checkpointed per step so a crash can identify the last active operation. The cold executable is not separately installed; the final installed 84 result demonstrates integration. Future builds should group independent non-risky features, isolate regressions via step-level logs and avoid repeated cloud LLVM re-builds by persisting the upstream build directory.
+
+
+## Build 10 milestone: on-device self-hosting passed
+The tester confirmed the complete self-host loop on iPadOS on 2026-12-20. The locally built compiler produced a new four-language example with four cache misses, all 12 stages passed and the signed installed result displayed 84. See VALIDATION.md for evidence and limitations.
+
+## Next general build-system milestones (Build 11 candidate)
+- Treat the self-built compiler and original bootstrap as separate reference installations; preserve the SDK and export diagnostics. Keep LLVM serial.
+- Audit real CMake-generated compile databases and link plans rather than guessing flags. Add narrowly scoped structured settings for forced includes, target-specific compilation and required numerical/architecture options only after validating their semantics.
+- Test reusable, indexed ARM64 iOS dependency archives and system library linking. Preserve archive ordering and reject unsupported inputs with precise diagnostics.
+- Extend generic multi-product framework creation and bundle layout (framework outputs, resource destinations, rpaths, plist metadata) with original synthetic test fixtures. Existing support imports prebuilt frameworks; it does not yet build arbitrary framework targets.
+- Add a reproducible manifest/export preflight for a representative large original C++ test project; verify cold and warm builds, link correctness, signed launch, cache behavior, storage and peak memory. General CMake configuration, shell commands, generated assets and signing remain separate concerns; do not silently claim compatibility.
+- Prefer local self-host updates over cloud builds. Verify the updated app independently before replacing the known-good version.

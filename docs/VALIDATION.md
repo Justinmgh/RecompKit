@@ -89,3 +89,11 @@
 - Filesystem-independent synthetic file/file, directory/directory and file/directory collision cases exercise the exact production comparator. Existing real-filesystem tests remain. Other Linux-only sanitizer flags are guarded.
 - Bootstrap sample payload verification and selective fixture extraction from the IPA are covered by host tests. The export validates the actual archive and framework with C parsers on macOS.
 - Link/package storage and memory diagnostics moved to their actual stages; Objective-C and device execution still require Apple validation.
+
+
+## Build 10: completed self-hosting loop (2026-12-20)
+- [Actions run 50593306230](https://github.com/Justinmgh/RecompKit/actions/runs/50593306230), commit `57421fa`: 166 macOS host cases discovered, 6 skipped, Apple preflight passed, verified prebuilt LLVM cache hit, bootstrap IPA and self-host export uploaded. Foundation accepted all 162 archives (8 app sources); archive and framework validation passed.
+- Justin confirmed the signed compiler self-test, ResourceExample and FrameworkExample numeric results (84, 624, 876). The full signed resource status and diagnostic exports were not independently inspected.
+- SelfHostProject appeared in the device project list (8 sources, 162 libraries). User-provided warm self-build log: 21/21 stages passed, 8/8 object cache hits, static-library validation 0.599 s, link 0.512 s, packaging 1.458 s; sum of logged durations 3.213 s. This is a warm build, not a cold compile benchmark.
+- Justin confirmed installation of the locally generated RecompKit and building RKExample in that new copy. User-provided log: 12/12 stages passed, four cache misses (C, C++, Objective-C, Objective-C++), link 0.059 s, packaging 0.002 s, sum of logged durations 1.056 s. Justin confirmed the resulting signed installed app displayed 84.
+- Acceptance: tested self-host cycle (local IPA creation -> external signing -> installed self-built compiler -> local build -> signed example launch) passed. Keep the known-good bootstrap and authorized SDK backed up. Cold self-build timings, report/journal hashes, memory peaks, airplane mode and broader project compatibility are not independently verified. No new cloud build or merge was needed to record this milestone.

@@ -1,13 +1,13 @@
 # Self-hosting RecompKit on iPadOS (Build 10 preparation)
 
-**Status: prepared; prior Apple preflight passed, latest changes and device self-build not verified on Apple.** The 154 Linux host tests and [Apple preflight](https://github.com/Justinmgh/RecompKit/actions/runs/50585941693) on code commit `16c0677` passed. The preflight tests Foundation loader cases, application syntax and Apple linker dylib/rpath behavior, not the embedded LLVM or IPA packaging. The actual on-device self-build remains pending.
+**Status: self-hosting accepted on the tested iPad (2026-12-20).** The complete [bootstrap workflow](https://github.com/Justinmgh/RecompKit/actions/runs/50593306230) at commit `57421fa` passed (166 macOS tests discovered, 6 skipped, verified LLVM cache hit, successful IPA and self-host export of 8 sources and 162 archives). The user then reported a successful on-device warm self-build, separately installed the self-built app, built a four-language example with four object-cache misses and confirmed the signed app displayed 84. This is a demonstrated self-hosting loop for RecompKit and the tested example; it is not evidence that arbitrary CMake projects build on-device or that a cold self-build was timed. Full original device reports/IPA hashes and peak memory were not supplied.
 
 ## Workflow
 For GitHub Actions, dispatch the bootstrap workflow with `export_selfhost: true`.
 It prepares the project from the same verified cache after the normal IPA upload,
 extracts only the known fixture inputs from the newly built bootstrap IPA, validates exported static archives and the fixture framework with the actual RecompKit C parsers, and uploads
 a separate seven-day artifact without bundling an SDK. This requires a successful
-bootstrap and has not yet been run on a macOS runner. Use the existing IPA artifact
+bootstrap; the complete workflow has now succeeded on macOS. Use the existing IPA artifact
 if the optional export fails; inspect the export log before retrying.
 
 1. On macOS (GitHub Actions or local `bootstrap-macos.sh`) build/restore the verified prebuilt toolchain (`scripts/prebuilt-toolchain.py stage`, identity key from `bootstrap-macos.sh --identity`).
@@ -17,11 +17,11 @@ if the optional export fails; inspect the export log before retrying.
 ## What the manifest reproduces from `package-linux.sh`
 Same sources, frameworks, link inputs (libioscc first, then LLVM archives), bundle layout (`toolchain/`, `fixtures/`, `project-example/`, licenses) and, via the new schema 2 key `file_sharing: true`, the `UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace` Info.plist keys. The builder also emits its standard orientation and launch plist entries. The optional samples are exported in `samples/project-*` as separate projects (not embedded again in the self-built app). The self-hosted application retains the base Example.
 
-## Remaining blockers (all unverified)
-1. Device build of the 2048-limit-safe source set with the embedded compiler (`-std=c17` for C, `-O1`), including a ~100–500 MB static link input set and memory pressure on 12 GB RAM.
-2. Whether embedded `ld64.lld` honors `-rpath` and accepts a dylib as direct input (the Apple preflight now checks Apple's linker only).
+## Remaining validation and limitations
+1. The tested self-build (8 sources, 162 archives) passed with cached objects and real linking. Cold self-build timing, peak memory and larger real application workloads remain unverified.
+2. The tester confirmed FrameworkExample output 876; retain the full report and verify resource status and signed launch explicitly in future runs. The Apple preflight tests Apple's linker independently.
 3. External signing: IPA output is ad-hoc/unsigned; installer must re-sign the app and every embedded framework.
-4. The prebuilt LLVM cache has not been validated on macOS/Actions, and the newest per-identity cache entry is now restored; a newly verified rebuild is saved under a fresh key.
+4. The prebuilt LLVM cache was verified and reused successfully in run 50593306230. Newly verified rebuilds are saved under fresh keys.
 5. There is no general arbitrary Info.plist override; the builder emits its standard keys and optional file sharing.
 
 ## Generated sources/headers
@@ -45,4 +45,4 @@ Same sources, frameworks, link inputs (libioscc first, then LLVM archives), bund
 The cheap manual macOS preflight now runs the complete host regression suite before Apple SDK checks and uploads both logs; it does not build LLVM. For a manually prepared export use `--samples-ipa dist/RecompKit-0.8.0-build10-bootstrap.ipa` (mutually exclusive with the explicit sample inputs). The bootstrap fixture payload is checked before cache save and export. Static IPA checks are not signatures or device launch verification.
 
 ### Actual bootstrap inventory
-Run 50592060073 successfully created and verified the bootstrap IPA and saved the prebuilt LLVM cache, but self-host export rejected 162 libraries against the old cap of 128. Schema 2 now permits up to 256 while schema 1 stays at 128. The export validates its actual manifest with the Foundation loader before upload. The compiler cache identity is unchanged by this fix. The updated export and iPad build remain to be verified.
+Run 50592060073 successfully created and verified the bootstrap IPA and saved the prebuilt LLVM cache, but self-host export rejected 162 libraries against the old cap of 128. Schema 2 now permits up to 256 while schema 1 stays at 128. The export validates its actual manifest with the Foundation loader before upload. The compiler cache identity is unchanged by this fix. The corrected export was accepted in run 50593306230 and the user confirmed the self-built app produced a working example IPA on the iPad.

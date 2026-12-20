@@ -20,12 +20,16 @@ The host roundtrip verifies resource byte content and ZIP CRC, not iPadOS signin
 ## Compatibility matrix (Build 10 integration)
 | Feature | Host-tested | Apple preflight | Device |
 |---|---|---|---|
-| Resources | yes | passed (earlier) | pending |
-| Embedded frameworks (validator) | yes | Apple dylib link/rpath passed | pending (needs external re-sign) |
+| Resources | yes | passed | numeric result 624 confirmed; resource status/edit tests pending |
+| Embedded frameworks (validator) | yes | Apple dylib link/rpath passed | numeric result 876 confirmed; full diagnostics pending |
 | Generated sources/headers (`prepare-generated.py`) | yes | n/a | n/a |
 | Target dependency ordering (converter) | yes | n/a | n/a |
-| Self-host project (`prepare-selfhost.py`) | yes (synthetic toolchain) | n/a | pending |
-| Prebuilt LLVM reuse | yes | not validated | n/a |
-| `file_sharing` plist keys | no (Foundation) | loader cases passed | pending |
+| Self-host project (`prepare-selfhost.py`) | yes | real export passed | self-host loop passed |
+| Prebuilt LLVM reuse | yes | cache hit verified | n/a |
+| `file_sharing` plist keys | no (Foundation) | loader cases passed | self-built compiler installed; plist not independently inspected |
 
-Apple preflight [run 50585941693](https://github.com/Justinmgh/RecompKit/actions/runs/50585941693), code commit `16c0677`, passed the Foundation, C17, Apple archive and Apple dylib/link/rpath checks. The embedded LLVM, full IPA packaging, optional real toolchain export and device execution remain unverified.
+Apple preflight [run 50585941693](https://github.com/Justinmgh/RecompKit/actions/runs/50585941693), code commit `16c0677`, passed the Foundation, C17, Apple archive and Apple dylib/link/rpath checks. That earlier preflight alone did not test embedded LLVM, packaging, real export or device execution; see the later acceptance update.
+
+
+## Acceptance update (2026-12-20)
+The corrected bootstrap and export passed on macOS in run 50593306230. The tester confirmed all three numerical outputs (84, 624, 876). Warm RecompKit self-build passed all 21 stages; the separately installed self-built compiler produced RKExample with 4 cache misses and all 12 stages passing, and the tester confirmed the installed signed result 84. See VALIDATION.md for evidence boundaries. Cold self-build measurements, resource edit/invalidation and broader compatibility remain separate tests.
