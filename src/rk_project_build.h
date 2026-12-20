@@ -258,7 +258,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             int resourceRc=rk_resources_collect(project.fileSystemRepresentation,relative,resourcePaths.count,reserved,5,&found,&foundCount,&foundBytes);
             free(relative);
             if(resourceRc){fprintf(stderr,"Resources rejected: unsafe, linked, reserved, duplicate or over-limit entries.\n");return 8;}
-            NSMutableArray<NSString *> *entryNames=[NSMutableArray arrayWithObjects:execEntry,plistEntry,nil];
+            __attribute__((objc_precise_lifetime)) NSMutableArray<NSString *> *entryNames=[NSMutableArray arrayWithObjects:execEntry,plistEntry,nil];
             rk_zip_entry *entries=calloc(foundCount+2,sizeof(*entries));
             if(!entries){rk_resources_free(found,foundCount);return 8;}
             entries[0]=(rk_zip_entry){execEntry.UTF8String,binary.fileSystemRepresentation};
