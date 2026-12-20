@@ -19,6 +19,9 @@ COUNTERS = ("cache_hits", "cache_misses", "cache_writes",
             "cache_store_failures", "completed_translation_units")
 CASES = {
     # name, sources, completed, hits, misses, archive sizes, stages
+    "target-cold": ("RKTargetSettingsExample", 8, 8, 0, 8, [2,2], 22),
+    "target-warm": ("RKTargetSettingsExample", 8, 8, 8, 0, [2,2], 22),
+    "target-left-change": ("RKTargetSettingsExample", 8, 8, 6, 2, [2,2], 22),
     "scale-warm": ("RKScaleExample", 260, 260, 260, 0, [128, 128], 526),
     "stress-checkpoint": ("RKStressExample", 1024, 12, 0, 12, [], 25),
     "stress-resume": ("RKStressExample", 1024, 1024, 12, 1012, [255]*4, 2056),
@@ -168,6 +171,19 @@ def inspect(report, records, case, artifact=None):
             require(isinstance(index, dict) and index.get("available") is True
                     and index.get("matches_disk") is True and index.get("directory_scans") == 1,
                     "cache index unavailable or differs from disk")
+            if case.startswith("target-"):
+                require(isinstance(manifest, dict) and manifest.get("schema") == 2, "expected schema-2 fixture")
+                object_names = [s["name"]
+                                for s in steps if s["name"].startswith("Object: ")]
+                left = {"Object: left/part_0.c", "Object: left/part_1.c"}
+                right = {"Object: right/part_0.c", "Object: right/part_1.c"}
+                require(left | right <= set(object_names), "missing target fixture objects")
+                expected_deltas = []
+                for name in object_names:
+                    miss = case == "target-cold" or (case == "target-left-change" and name in left)
+                    expected_deltas.append(dict(name=name,cache_hits=int(not miss),cache_misses=int(miss)))
+                require(records is not None and records.get("object_deltas") == expected_deltas,
+                        "object cache hit/miss transitions do not match target expectation")
             if case == "stress-checkpoint":
                 require(report.get("stop_reason") == "checkpoint_test" and report.get("checkpoint_limit") == 12,
                         "expected cooperative stop after 12 objects")
@@ -225,7 +241,7 @@ def read_run(folder, case, legacy=False, artifact=None):
     # A missing Build 9+ journal is a diagnostic failure, not a legacy export.
     build = report.get("app_build")
     legacy_allowed = legacy and isinstance(build, str) and build in tuple(str(i) for i in range(1,9))
-    records = journal.read_journal(path) if path.exists() or not legacy_allowed else None
+    records = journal.read_journal(path,include_object_deltas=case.startswith("target-")) if path.exists() or not legacy_allowed else None
     return report, inspect(report, records, case, artifact)
 
 
@@ -293,7 +309,7 @@ def main():
     verify.add_argument("--artifact", type=Path)
     verify.add_argument("--legacy-report-only", action="store_true", help="explicitly allow missing journals for builds 1–8")
     comp = sub.add_parser("compare")
-    comp.add_argument("--case", required=True, choices=["scale-warm", "stress-warm"])
+    comp.add_argument("--case", required=True, choices=["scale-warm", "stress-warm", "target-warm"])
     comp.add_argument("--baseline", nargs="+", required=True, type=Path)
     comp.add_argument("--candidate", nargs="+", required=True, type=Path)
     comp.add_argument("--legacy-report-only", action="store_true")

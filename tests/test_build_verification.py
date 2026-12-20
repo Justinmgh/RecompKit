@@ -45,6 +45,10 @@ class BuildVerificationTests(unittest.TestCase):
                        for i in range((total-4)//group)]
             sources = [f"source-{i}.c" for i in range(4)]
             manifest = dict(name=name, sources=sources, library_targets=targets)
+            if case.startswith("target-"):
+                targets = [dict(name=side.capitalize(),sources=[f"{side}/part_{i}.c" for i in range(2)])
+                           for side in ("left","right")]
+                manifest.update(schema=2,library_targets=targets)
             names = ["Project and compiler preflight"]
             for source in (sources + [v for t in targets for v in t["sources"]])[:completed]:
                 names.extend(["Preprocess: " + source, "Object: " + source])
@@ -71,9 +75,17 @@ class BuildVerificationTests(unittest.TestCase):
     def write_journal(self, folder, data):
         # Terminal comparison uses final counters, with a matching sequence.
         counters = {k:data[k] for k in mod.COUNTERS if k in data}
+        target = data.get("manifest",{}).get("schema")==2
+        if target:
+            counters={k:0 for k in counters}
         with (folder/"stages.ndjson").open("w") as file:
             for i, step in enumerate(data["steps"]):
                 for event, body in (("start", dict(name=step["name"],status="running")), ("finish",step)):
+                    if target and event=="finish" and step["name"].startswith("Object: "):
+                        miss=data["cache_misses"]==8 or (data["cache_misses"]==2 and "Object: left/" in step["name"])
+                        counters["cache_misses" if miss else "cache_hits"]+=1
+                        counters["completed_translation_units"]+=1
+                        counters["cache_writes"]+=int(miss)
                     file.write(json.dumps(dict(event=event,step_index=i,step=body,counters=counters))+"\n")
 
     def test_all_presets(self):
@@ -84,6 +96,22 @@ class BuildVerificationTests(unittest.TestCase):
                 self.assertTrue(result["accepted"], result["errors"])
                 self.assertFalse(result["signed_launch_verified"])
                 self.assertEqual(result["artifact_checked"],case!="stress-checkpoint")
+
+    def test_target_change_rejects_correct_total_wrong_objects(self):
+        folder,data,_=self.fixture("target-left-change")
+        path=folder/"stages.ndjson"
+        records=[json.loads(line) for line in path.read_text().splitlines()]
+        counters={k:0 for k in mod.COUNTERS}
+        for row in records:
+            if row["event"]=="finish" and row["step"]["name"].startswith("Object: "):
+                miss=row["step"]["name"].startswith("Object: right/")
+                counters["cache_misses" if miss else "cache_hits"]+=1
+                counters["cache_writes"]+=int(miss)
+                counters["completed_translation_units"]+=1
+            row["counters"]=dict(counters)
+        path.write_text("".join(json.dumps(row)+"\n" for row in records))
+        result=mod.read_run(folder,"target-left-change")[1]
+        self.assertIn("object cache hit/miss transitions do not match target expectation",result["errors"])
 
     def test_artifact_mutated(self):
         folder, _, artifact = self.fixture()

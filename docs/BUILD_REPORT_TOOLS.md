@@ -40,3 +40,17 @@ python3 scripts/verify-build.py compare --case scale-warm --legacy-report-only \
 The optional legacy switch accepts missing journals only for builds 1–8, never for Build 9+. Each group must use one build number; duplicate reports, differing benchmark metadata, non-nominal thermal state, and failed acceptance checks are rejected. Compare medians, minimum/maximum and percentage differences for metric fields present in all runs. The comparison cannot verify that source/header bytes were unchanged or that the physical device was identical; operator-controlled conditions still matter. The sampled footprint is not a continuous peak. Small differences are descriptive, not statistical significance or proof of a performance regression.
 
 Run the host regression fixtures with `python3 -m unittest discover -s tests -p test_build_verification.py -v`. The test reports are synthetic, modeled on the device writer and fixtures; no new device runs are claimed.
+
+## Schema-2 TargetSettingsExample
+
+For the separate bundled two-target fixture (see TARGET_SETTINGS_FIXTURE.md), use:
+
+```sh
+python3 scripts/verify-build.py verify /exports/target-cold --case target-cold
+python3 scripts/verify-build.py verify /exports/target-warm --case target-warm
+python3 scripts/verify-build.py verify /exports/target-opt --case target-left-change
+python3 scripts/verify-build.py verify /exports/target-define --case target-left-change
+python3 scripts/verify-build.py verify /exports/target-final --case target-warm
+```
+
+All cases expect 22 stages, eight translation units and two two-member archives. For cold and warm runs every object must respectively miss or hit. For both left-target edits the journal must show exactly the two left object misses; all other objects must hit. The checker derives per-object counter deltas directly from each matching journal start/finish pair (not just the final totals). It cannot establish that the intended manifest field was the only external change, or verify the signed screen value.

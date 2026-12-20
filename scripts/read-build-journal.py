@@ -29,9 +29,11 @@ def check_nesting(record):
         elif isinstance(value,list):
             pending.extend((child,depth+1) for child in value)
 
-def read_journal(path):
+def read_journal(path, include_object_deltas=False):
     steps=[]
     counters={}
+    object_deltas=[]
+    start_counters={}
     incomplete=False
     total=0
     with Path(path).open('rb') as f:
@@ -64,9 +66,21 @@ def read_journal(path):
             counters=record.get('counters',{})
             if not isinstance(counters,dict):
                 raise ValueError('invalid counters')
-    return dict(steps=steps,counters=counters,discarded_partial_tail=incomplete,
+            if include_object_deltas and step['name'].startswith('Object: '):
+                if event=='start':
+                    start_counters=counters
+                else:
+                    delta={}
+                    for key in ('cache_hits','cache_misses'):
+                        before=start_counters.get(key)
+                        after=counters.get(key)
+                        delta[key]=after-before if type(before) is int and type(after) is int and 0<=before<=after else None
+                    object_deltas.append(dict(name=step['name'],**delta))
+    result=dict(steps=steps,counters=counters,discarded_partial_tail=incomplete,
                 completed_stages=sum(s['status']!='running' for s in steps),
                 last_stage=steps[-1] if steps else None)
+    if include_object_deltas:result["object_deltas"]=object_deltas
+    return result
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
