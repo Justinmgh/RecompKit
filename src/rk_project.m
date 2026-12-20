@@ -338,20 +338,9 @@ BOOL RKClearObjectCache(NSURL *cache){
     unsigned long long oldBytes=[_index[key][@"bytes"] unsignedLongLongValue];
     unsigned long long usedWithoutOld=_used-oldBytes;
     if(usedWithoutOld>_budget-incoming&&!_evict)return NO;
-    if(usedWithoutOld>_budget-incoming){
-        NSArray *candidates=[_index.allValues sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
-            [NSSortDescriptor sortDescriptorWithKey:@"key" ascending:YES]]];
-        for(NSDictionary *item in candidates){
-            if(usedWithoutOld<=_budget-incoming)break;
-            NSString *candidate=item[@"key"];
-            if([candidate isEqual:key])continue;
-            if(![self removeKey:candidate])return NO;
-            _evictions++;usedWithoutOld=_used-oldBytes;
-        }
-    }
-    if(usedWithoutOld>_budget-incoming)return NO;
-    // Keep the object-data ceiling even during replacement staging.
-    if(replacing&&![self removeKey:key])return NO;
+    // Stage and verify the replacement before deleting any committed objects.
+    // The committed-object budget remains unchanged; one pending object (<=64 MiB)
+    // can temporarily exceed it. Failed staging cannot evict useful entries.
     NSURL *tmp=[_root URLByAppendingPathComponent:[@".pending-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
     if(![fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:nil error:NULL])return NO;
     NSURL *staged=[tmp URLByAppendingPathComponent:@"object.o"];
@@ -360,6 +349,19 @@ BOOL RKClearObjectCache(NSURL *cache){
     struct stat stagedStat;
     if(ok)ok=lstat(staged.path.fileSystemRepresentation,&stagedStat)==0&&S_ISREG(stagedStat.st_mode)&&
         (unsigned long long)stagedStat.st_size==incoming;
+    if(ok&&usedWithoutOld>_budget-incoming){
+        NSArray *candidates=[_index.allValues sortedArrayUsingDescriptors:@[[NSSortDescriptor sortDescriptorWithKey:@"date" ascending:YES],
+            [NSSortDescriptor sortDescriptorWithKey:@"key" ascending:YES]]];
+        for(NSDictionary *item in candidates){
+            if(usedWithoutOld<=_budget-incoming)break;
+            NSString *candidate=item[@"key"];
+            if([candidate isEqual:key])continue;
+            if(![self removeKey:candidate]){ok=NO;break;}
+            _evictions++;usedWithoutOld=_used-oldBytes;
+        }
+    }
+    if(usedWithoutOld>_budget-incoming)ok=NO;
+    if(ok&&replacing)ok=[self removeKey:key];
     if(ok)ok=[fm moveItemAtURL:tmp toURL:entry error:NULL];
     if(!ok){
         if(![fm removeItemAtURL:tmp error:NULL])_valid=NO;
