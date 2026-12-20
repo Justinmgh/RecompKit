@@ -237,7 +237,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
         [NSByteCountFormatter stringFromByteCount:[stats[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],stats[@"entries"]]:@"Cache statistics unavailable.";
     NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *builds=RKProjectChild(documents,@"Builds",YES);
-    NSString *protectedName=(self.lastReport?:self.ipa).URLByDeletingLastPathComponent.lastPathComponent;
+    NSString *protectedName=(self.lastReport?:self.ipa?:self.lastLog).URLByDeletingLastPathComponent.lastPathComponent;
     NSArray *old=RKOldBuildFolders(builds,3,protectedName);
     if(old.count)message=[message stringByAppendingFormat:@"\n\n%lu older finished build folders can be deleted (outputs and diagnostics). Keeps the newest three finished runs, the current result and all interrupted runs. Export wanted builds first.",(unsigned long)old.count];
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Storage" message:message preferredStyle:UIAlertControllerStyleAlert];

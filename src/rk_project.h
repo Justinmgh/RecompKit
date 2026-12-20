@@ -29,3 +29,8 @@ BOOL RKStoreObjectEvictingWithBudget(NSURL *cache, NSString *key, NSURL *object,
 @end
 BOOL RKInstallBundledProject(NSURL *projects, NSURL *fixtures, NSString *folder, NSString **diagnostic);
 BOOL RKInstallExample(NSURL *projects, NSURL *fixtures, NSString **diagnostic);
+
+// Manual retention for completed UUID-named runs only. Unknown/interrupted
+// reports, linked roots and protected results are never selected.
+NSArray<NSString *> *RKOldBuildFolders(NSURL *builds, NSUInteger keep, NSString *protectedName);
+BOOL RKDeleteFinishedBuildFolder(NSURL *builds, NSString *name);
