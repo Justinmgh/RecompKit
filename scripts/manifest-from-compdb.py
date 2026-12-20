@@ -221,7 +221,7 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
             if not rel.isascii() or any(ord(c)<32 or ord(c)>=127 for c in rel):
                 raise ValueError('resource paths must be printable ASCII')
             if rel.lower() in [x.lower() for x in paths]:raise ValueError('duplicate resource')
-            if rel.split('/')[0].lower() in {'info.plist',name.lower(),'_codesignature','embedded.mobileprovision','sc_info'}:
+            if rel.split('/')[0].lower() in {'info.plist',name.lower(),'_codesignature','embedded.mobileprovision','sc_info','frameworks'}:
                 raise ValueError('reserved resource name')
             paths.append(rel)
         data.update(schema=2,resources=paths)
@@ -229,21 +229,28 @@ def convert(root, entries, name, bundle_id, frameworks, libraries, exclude=(), n
     return data
 
 def expand_response_files(root,directory,argv):
-    """Expand @file arguments (one level, POSIX quoting, no shell expansion); files must live inside the project root."""
+    """Expand @file arguments (one level, POSIX quoting, no shell expansion)."""
     out=[argv[0]]
     for a in argv[1:]:
-        if not a.startswith('@') or len(a)==1:out.append(a);continue
-        path=pathlib.Path(a[1:])
-        path=(pathlib.Path(directory)/path if not path.is_absolute() else path)
-        try:resolved=path.resolve(strict=True)
-        except OSError:raise ValueError(f'response file not found: {a}')
-        if root.resolve() not in resolved.parents:raise ValueError(f'response file outside project root: {a}')
-        if not resolved.is_file():raise ValueError(f'response file is not a regular file: {a}')
-        if resolved.stat().st_size>1<<20:raise ValueError(f'response file larger than 1 MiB: {a}')
-        try:parts=shlex.split(resolved.read_text(encoding='utf-8'),posix=True)
-        except (UnicodeDecodeError,ValueError) as e:raise ValueError(f'unreadable response file {a}: {e}')
-        if any(x.startswith('@') for x in parts):raise ValueError(f'nested response files are not supported: {a}')
-        out.extend(parts)
+        if not a.startswith('@'):
+            out.append(a)
+        else:
+            if len(a)==1:raise ValueError('empty response file path: @')
+            try:
+                # The shared path checker inspects each component before
+                # resolving links, including links followed by '..'.
+                rel=relative(root,directory,a[1:])
+                with (root/rel).open('rb') as f:
+                    raw=f.read((1<<20)+1)
+            except OSError as e:
+                raise ValueError(f'cannot read response file {a}: {e}') from e
+            except ValueError as e:
+                raise ValueError(f'invalid response file {a}: {e}') from e
+            if len(raw)>1<<20:raise ValueError(f'response file larger than 1 MiB: {a}')
+            try:parts=shlex.split(raw.decode('utf-8'),posix=True)
+            except (UnicodeDecodeError,ValueError) as e:raise ValueError(f'unreadable response file {a}: {e}') from e
+            if any(x.startswith('@') for x in parts):raise ValueError(f'nested response files are not supported: {a}')
+            out.extend(parts)
         if len(out)>4096:raise ValueError('expanded command exceeds 4096 arguments')
     return out
 
