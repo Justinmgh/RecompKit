@@ -113,4 +113,36 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(result.returncode,2)
         self.assertEqual(result.stdout,b'')
         self.assertIn(b'reserved',result.stderr)
+    def test_cmake_style_flags(self):
+        (self.root/'sys').mkdir()
+        for e in self.entries:
+            e['arguments']=[e['arguments'][0],'-isystem',str(self.root/'sys'),'-Iinc','-DNDEBUG','-g','-Wall','-Wno-unused-parameter','-pipe','-fPIC','-mios-version-min=16.0','-MD','-MT','x','-MF','x.d',*e['arguments'][1:]]
+            e['arguments'][0]='/usr/bin/clang-22'
+        notes=[];d=self.convert(notes=notes)
+        self.assertEqual(d['include_dirs'],['inc','inc','sys']);self.assertEqual(d['defines']['NDEBUG'],'1')
+        self.assertEqual(len(notes),2)
+    def test_reject_gnu_response_and_unknown_warning_forms(self):
+        for flag in ('-std=gnu17','@rsp','-Wl,-x','-Xclang','-W','-w1'):
+            with self.subTest(flag=flag):
+                self.setUp();self.entries[0]['arguments'].append(flag)
+                if flag=='-std=gnu17':self.entries[0]['arguments'][3]=flag
+                with self.assertRaises(ValueError):self.convert()
+    def test_exclude_patterns(self):
+        (self.root/'t.c').touch()
+        d=self.convert(entries=self.entries+[dict(directory=str(self.root),file='t.c',arguments=['clang','-c','t.c','-O9'])],exclude=['t.c'])
+        self.assertEqual(d['sources'],['a.c','b.cpp'])
+        self.assertEqual(self.convert(exclude=['*.cpp'])['sources'],['a.c'])
+        with self.assertRaisesRegex(ValueError,'no sources remain'):self.convert(exclude=['*'])
+    def test_malformed_entries(self):
+        for entries in ([1],[{'directory':1,'file':'a.c'}],[{'directory':str(self.root),'file':None}],{'a':1}):
+            with self.subTest(entries=entries),self.assertRaises(ValueError):self.convert(entries=entries)
+    def test_cli_accepts_build_directory_and_exclude(self):
+        (self.root/'build').mkdir();(self.root/'build'/'compile_commands.json').write_text(json.dumps(self.entries))
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(self.root/'build'),'--name','Example','--bundle-id','dev.test.example','--exclude','b.*'],capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(json.loads(result.stdout)['sources'],['a.c'])
+    def test_cli_rejects_oversized_database(self):
+        db=self.root/'big.json'
+        with db.open('wb') as f:f.truncate(64*1024*1024+1)
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/manifest-from-compdb.py'),str(self.root),str(db),'--name','Example','--bundle-id','dev.test.example'],capture_output=True)
+        self.assertEqual(result.returncode,2);self.assertIn(b'64 MiB',result.stderr)
 if __name__=='__main__':unittest.main()
