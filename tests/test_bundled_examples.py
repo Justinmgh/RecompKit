@@ -7,6 +7,14 @@ class BundledExamples(unittest.TestCase):
             subprocess.run(['cc','-c',str(ROOT/'examples/library/libfactor.c'),'-o',str(obj)],check=True)
             subprocess.run(['ar','rcs',str(archive),str(obj)],check=True)
             subprocess.run([sys.executable,str(ROOT/'scripts/prepare-examples.py'),str(root),str(archive)],check=True)
+            rp=root/'project-resources'
+            rd=json.loads((rp/'recompkit.json').read_text())
+            self.assertEqual(rd['schema'],2)
+            self.assertEqual(rd['resources'],['Assets','config.txt'])
+            self.assertEqual(len(rd['library_targets']),2)
+            self.assertEqual((rp/'Assets/sub/message.txt').read_text(),'resource-ok')
+            self.assertEqual((rp/'config.txt').read_text(),'config-ok')
+            self.assertIn('Resources OK',(rp/'main.m').read_text())
             for folder,expected,count in [('project-library',b'108\n',4),('project-large',b'384\n',36)]:
                 p=root/folder;d=json.loads((p/'recompkit.json').read_text())
                 self.assertEqual(len(d['sources']),count)
