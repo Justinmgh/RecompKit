@@ -127,6 +127,16 @@ class BuildVerificationTests(unittest.TestCase):
         self.assertFalse(result["accepted"])
         self.assertIn("journal counter differs: cache_hits",result["errors"])
 
+    def test_device_cache_match_numeric_boolean(self):
+        folder,data,_ = self.fixture()
+        for value, expected in [(1, True), (True, True), (0, False),
+                                (False, False), (2, False), (1.0, False),
+                                ("1", False), (None, False)]:
+            with self.subTest(value=value):
+                data["cache_index"]["matches_disk"] = value
+                self.write(folder,data)
+                self.assertEqual(mod.read_run(folder,"scale-warm")[1]["accepted"], expected)
+
     def test_wrong_stage_with_same_count(self):
         folder,data,_ = self.fixture()
         data["steps"][10]["name"] = "Preprocess: other.c"
