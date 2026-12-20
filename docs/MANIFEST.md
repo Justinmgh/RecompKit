@@ -70,5 +70,24 @@ Not supported yet: compiling resources (storyboards, asset catalogs, `.metal`), 
 ## External static libraries and complete-app checklist
 Prebuilt third-party `.a` files go in `static_libraries` (indexed ARM64 iOS archives, validated); sources of dependencies are built with `library_targets` (schema 2 for per-target flags). Before the first representative build run `manifest-from-compdb.py --audit`, then build, then `scripts/verify-build.py`.
 
-## Reusing prebuilt LLVM (proposal, not implemented)
-The expensive part of a RecompKit self-build is `llvm-ios-build/lib/*.a` + `libioscc.a`, keyed by `ios-compiler-pin.txt`, LLVM revision, Xcode/SDK version and the adapter patches. Proposal: publish these as a manual-only workflow artifact/release asset named by the SHA-256 of those inputs; `package-linux.sh` would restore it and verify a manifest of per-file SHA-256 before linking, and fall back to the full bootstrap on any mismatch. Needs maintainer decision (storage, release policy), so it is documented only.
+## Reusing prebuilt LLVM (macOS bootstrap)
+The macOS bootstrap can reuse package-ready LLVM 22.1.8 static archives, the
+pinned ioscc archive/header, resource headers and licenses. The SHA-256 identity
+includes the upstream recipe pin, Xcode/Clang, SDK path/version/settings,
+host architecture, CMake/Ninja and bootstrap/adapter/cache scripts.
+The normal Apple preflight and application link/package still run on every build.
+
+Local storage defaults to `.work/prebuilt/<identity>`; GitHub Actions uses an
+exact-key build cache (no prefix fallback). No release asset is published.
+The manifest verifies the complete file inventory and every file's size and
+SHA-256 before use. This detects corruption, not malicious replacement: only
+use trusted bootstrap-created caches. Missing or invalid caches fall back to
+the full bootstrap; replaced local caches are preserved in a quarantine folder
+for manual inspection/cleanup. GitHub cache eviction or branch scope can cause
+misses. To intentionally bypass cached packaging inputs, set
+`RK_FORCE_LLVM=1` (the upstream build can still resume its own work tree).
+To inspect the identity without building, run `bash scripts/bootstrap-macos.sh --identity`.
+
+This reduces cloud rebuilds but does not yet export compiler libraries for a
+self-hosted RecompKit build on iPad. Codemagic can reuse local build storage if
+retained, but remote cache reuse there is not configured.
