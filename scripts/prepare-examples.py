@@ -22,7 +22,7 @@ def prepare(app, archive):
     (project/'helper.c').write_text('extern int rk_library_factor(void);\nint rk_factor(void) { return rk_library_factor(); }\n')
     data['static_libraries']=['libs/libfactor.a']
     (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
-    def parts_example(folder,name,bundle,total,archive_targets=False):
+    def parts_example(folder,name,bundle,total,archive_targets=False,groups=2):
         project,data=make(folder,name,bundle)
         (project/'parts').mkdir(exist_ok=True)
         (project/'parts/part.h').write_text('#pragma once\n#define RK_PART_VALUE 1\n')
@@ -36,12 +36,13 @@ def prepare(app, archive):
         sum_expr='+'.join(f'rk_part_{i:0{width}}()' for i in range(total))
         (project/'helper.c').write_text(prototypes+f'int rk_factor(void) {{ return {sum_expr}; }}\n')
         if archive_targets:
-            data['library_targets']=[dict(name='FirstHalf',sources=parts[:total//2]),dict(name='SecondHalf',sources=parts[total//2:])]
+            data['library_targets']=[dict(name='FirstHalf',sources=parts[:total//2]),dict(name='SecondHalf',sources=parts[total//2:])] if groups==2 else [dict(name=f'Group{i+1}',sources=parts[i*total//groups:(i+1)*total//groups]) for i in range(groups)]
         else:
             data['sources']=list(data['sources'])+parts
         (project/'recompkit.json').write_text(json.dumps(data,indent=2)+'\n')
     parts_example('project-large','RKLargeExample','dev.recompkit.largeexample',32)
     parts_example('project-scale','RKScaleExample','dev.recompkit.scaleexample',256,True)
+    parts_example('project-stress','RKStressExample','dev.recompkit.stressexample',1020,True,4)
     left='extern int rk_library_base(void);\nint rk_library_factor(void) { return rk_library_base()+2; }\n'
     right='int rk_library_base(void) { return 7; }\n'
     project,data=make('project-archive','RKArchiveExample','dev.recompkit.archiveexample')
