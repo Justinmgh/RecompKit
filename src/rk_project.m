@@ -1,4 +1,6 @@
 #import "rk_project.h"
+#include "rk_resources.h"
+#include <stdlib.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
@@ -212,6 +214,15 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
            !(RKProjectChild(root,item,NO)||RKProjectChild(root,item,YES)))
             return Reject(diagnostic,[NSString stringWithFormat:@"Invalid, linked, missing or duplicate resource: %@",item]);
         [resourceSeen addObject:[item lowercaseString]];
+    }
+    if(resources.count){
+        const char *relative[64];
+        for(NSUInteger i=0;i<resources.count;i++)relative[i]=[resources[i] UTF8String];
+        const char *reserved[]={"Info.plist",[d[@"name"] UTF8String],"_CodeSignature","embedded.mobileprovision","SC_Info"};
+        rk_resource *found=NULL;size_t foundCount=0;
+        int rc=rk_resources_collect(root.fileSystemRepresentation,relative,resources.count,reserved,5,&found,&foundCount,NULL);
+        rk_resources_free(found,foundCount);
+        if(rc)return Reject(diagnostic,@"Resources contain unsafe names, links, collisions or exceed limits.");
     }
     return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
              @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources};
