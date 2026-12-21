@@ -60,7 +60,7 @@ static BOOL saveReport(NSMutableDictionary *report,NSURL *url){
 }
 static BOOL journalStage(NSMutableDictionary *report,NSURL *url,NSDictionary *step,NSString *event){
     NSMutableDictionary *counters=[NSMutableDictionary dictionary];
-    for(NSString *key in @[@"cache_hits",@"cache_misses",@"cache_writes",@"cache_store_failures",@"completed_translation_units"]){
+    for(NSString *key in @[@"cache_hits",@"cache_misses",@"cache_writes",@"cache_store_failures",@"completed_translation_units",@"archive_cache_hits",@"archive_cache_misses",@"archive_cache_writes",@"archive_cache_store_failures",@"archive_cache_bypasses"]){
         if(report[key])counters[key]=report[key];
     }
     NSDictionary *record=@{@"event":event,@"step_index":@([report[@"steps"] count]-1),@"step":step,@"counters":counters};
@@ -122,7 +122,20 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     NSDictionary *before=RKSampleProcess();RKRecordMemorySample(report,before);
     NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
     int rc=work();
-    NSDictionary *after=RKSampleProcess();RKRecordMemorySample(report,after);
+    NSMutableDictionary *after=[RKSampleProcess() mutableCopy];RKRecordMemorySample(report,after);
+    NSProcessInfo *pi=NSProcessInfo.processInfo;
+    after[@"thermal_state"]=@(pi.thermalState);
+    after[@"low_power_mode"]=@(pi.lowPowerModeEnabled);
+#if TARGET_OS_IOS
+    uint64_t headroom=os_proc_available_memory();
+    after[@"available_memory_bytes"]=@(headroom);
+    if(!report[@"minimum_sample_available_memory_bytes"]||
+        headroom<[report[@"minimum_sample_available_memory_bytes"] unsignedLongLongValue])
+        report[@"minimum_sample_available_memory_bytes"]=@(headroom);
+#endif
+    if(!report[@"maximum_sample_thermal_state"]||
+       pi.thermalState>[report[@"maximum_sample_thermal_state"] integerValue])
+        report[@"maximum_sample_thermal_state"]=@(pi.thermalState);
     step[@"process_after"]=after;
     NSNumber *cpu=RKCPUSeconds(before,after);if(cpu)step[@"cpu_seconds"]=cpu;
     step[@"seconds"]=@(NSProcessInfo.processInfo.systemUptime-start);
@@ -240,7 +253,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 - (void)showCache {
     if(self.busy)return;
     NSURL *cache=RKObjectCacheURL();NSDictionary *stats=RKObjectCacheStats(cache);
-    NSString *message=[stats[@"available"] boolValue]?[NSString stringWithFormat:@"%@ of 512 MiB object data • %@ entries. Clearing removes only compiled objects, not the SDK or projects.",
+    NSString *message=[stats[@"available"] boolValue]?[NSString stringWithFormat:@"%@ of 512 MiB cached object/archive data • %@ entries. Clearing removes only compiled objects and eligible archives, not SDK or projects.",
         [NSByteCountFormatter stringFromByteCount:[stats[@"bytes"] longLongValue] countStyle:NSByteCountFormatterCountStyleFile],stats[@"entries"]]:@"Cache statistics unavailable.";
     NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *builds=RKProjectChild(documents,@"Builds",YES);
@@ -250,11 +263,11 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Storage" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
     __weak RKController *weakSelf=self;
-    [a addAction:[UIAlertAction actionWithTitle:@"Clear compiled objects" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
+    [a addAction:[UIAlertAction actionWithTitle:@"Clear compiled cache" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         RKController *controller=weakSelf;
         if(!controller||controller.busy)return;
         BOOL ok=RKClearObjectCache(cache);
-        [controller append:ok?@"Object cache cleared.":@"Could not clear all cache entries."];
+        [controller append:ok?@"Compiled object/archive cache cleared.":@"Could not clear all cache entries."];
     }]];
     if(old.count)[a addAction:[UIAlertAction actionWithTitle:@"Delete older finished builds" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action){
         RKController *controller=weakSelf;
