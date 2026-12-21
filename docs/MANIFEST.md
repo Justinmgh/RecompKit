@@ -112,3 +112,11 @@ Boolean; when `true` the generated Info.plist adds `UIFileSharingEnabled` and `L
 
 ### Static-library inventory (Build 10)
 Schema 1 retains the limit of 128 imported static libraries. Schema 2 app manifests accept up to 256 ordered indexed ARM64 iOS archives (including libioscc); no archives are omitted by the self-host exporter. The converter automatically selects schema 2 for 129–256 archives. Run 50592060073 produced 162 archives; the former limit blocked only the self-host export.
+
+## Build 11 candidate: optional extended native settings
+
+See [Build 11 extended settings](BUILD11_EXTENDED_SETTINGS.md) for the
+schema 2 forced includes, bounded compiler options, explicitly allowed
+SDK libraries and weak SDK frameworks. These require the new compiler
+binary and are not accepted by the established Build 10. The Linux host
+tests passed; Apple loader/linker/device checks remain pending.
