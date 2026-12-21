@@ -1,5 +1,6 @@
 #pragma once
 #include <string.h>
+#include "rk_depfile.h"
 // Included after main.m's serial invoke(), stage() and saveReport() helpers.
 static int RKWriteArchive(NSArray<NSString *> *objects,NSURL *output,NSDictionary **info){
     if(!objects.count||objects.count>512)return 9;
@@ -17,6 +18,87 @@ static int RKWriteArchive(NSArray<NSString *> *objects,NSURL *output,NSDictionar
 }
 
 
+// Archive bytes are keyed by actual ordered member contents, not source names
+// or mtimes. The writer emits deterministic ordinal member names.
+static int RKCachedArchive(NSArray<NSString *> *members,NSURL *output,NSString *compilerHash,
+        RKObjectCacheSession *session,NSMutableDictionary *report,NSDictionary **info){
+    if(members.count<32||!session){
+        report[@"archive_cache_bypasses"]=@([report[@"archive_cache_bypasses"] unsignedIntegerValue]+1);
+        return RKWriteArchive(members,output,info);
+    }
+    NSMutableArray *fields=[@[@"RecompKit-archive-v1",compilerHash] mutableCopy];
+    for(NSString *path in members){
+        NSString *hash=RKFileSHA256([NSURL fileURLWithPath:path]);
+        if(!hash){[fields removeAllObjects];break;}
+        [fields addObject:hash];
+    }
+    NSString *key=fields.count?RKCacheKey(fields):nil;
+    if(!key){
+        report[@"archive_cache_bypasses"]=@([report[@"archive_cache_bypasses"] unsignedIntegerValue]+1);
+        return RKWriteArchive(members,output,info);
+    }
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if([session restoreKey:key to:output]){
+        unsigned count=0;NSString *hash=RKFileSHA256(output);NSNumber *bytes=nil;
+        if(hash&&!rk_archive_check(output.fileSystemRepresentation,&count)&&count==members.count&&
+           [output getResourceValue:&bytes forKey:NSURLFileSizeKey error:NULL]&&bytes){
+            report[@"archive_cache_hits"]=@([report[@"archive_cache_hits"] unsignedIntegerValue]+1);
+            if(info)*info=@{@"sha256":hash,@"objects":@(count),@"bytes":bytes,@"cache":@"hit"};
+            return 0;
+        }
+        if(![fm removeItemAtURL:output error:NULL])return 9;
+    }
+    report[@"archive_cache_misses"]=@([report[@"archive_cache_misses"] unsignedIntegerValue]+1);
+    NSDictionary *built=nil;
+    int status=RKWriteArchive(members,output,&built);
+    if(status)return status;
+    BOOL stored=[session storeKey:key object:output];
+    NSString *counter=stored?@"archive_cache_writes":@"archive_cache_store_failures";
+    report[counter]=@([report[counter] unsignedIntegerValue]+1);
+    if(info){NSMutableDictionary *entry=[built mutableCopy];entry[@"cache"]=@"miss";*info=entry;}
+    return 0;
+}
+static int RKCollectDependency(const char *bytes,size_t size,void *context){
+    NSMutableArray *paths=(__bridge NSMutableArray *)context;
+    NSString *path=[[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
+    if(!path)return -1;
+    [paths addObject:path];
+    return 0;
+}
+// A missing, unsupported or malformed depfile must not affect compilation.
+// Paths are reported for analysis only, not trusted as a complete cache key.
+static NSDictionary *RKDependencyInventory(NSURL *dep,NSURL *project,NSURL *sdk,NSString *resourceDir,NSUInteger *pathBudget){
+    NSURL *file=RKProjectChild(dep.URLByDeletingLastPathComponent,dep.lastPathComponent,NO);
+    NSNumber *size=nil;
+    if(!file||![file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL]||
+       !size.unsignedLongLongValue||size.unsignedLongLongValue>1024*1024)return nil;
+    NSData *data=[NSData dataWithContentsOfURL:file];
+    if(!data||data.length>1024*1024)return nil;
+    NSMutableArray *paths=[NSMutableArray array];
+    int count=RKParseDepfile(data.bytes,data.length,RKCollectDependency,(__bridge void *)paths);
+    if(count<0)return nil;
+    NSString *projectPrefix=[project.path stringByAppendingString:@"/"];
+    NSString *sdkPrefix=[sdk.path stringByAppendingString:@"/"];
+    NSString *resourcePrefix=[resourceDir stringByAppendingString:@"/"];
+    NSMutableOrderedSet *relative=[NSMutableOrderedSet orderedSet];
+    NSUInteger projectCount=0,sdkCount=0,resourceCount=0,otherCount=0;
+    for(NSString *path in paths){
+        if([path hasPrefix:projectPrefix]){
+            projectCount++;
+            NSString *rel=[path substringFromIndex:projectPrefix.length];
+            if(relative.count<256&&*pathBudget&&rel.length<=256&&![relative containsObject:rel]){
+                [relative addObject:rel];(*pathBudget)--;
+            }
+        }else if([path hasPrefix:sdkPrefix])sdkCount++;
+        else if([path hasPrefix:resourcePrefix])resourceCount++;
+        else otherCount++;
+    }
+    return @{@"total":@(count),@"project":@(projectCount),@"sdk":@(sdkCount),
+             @"toolchain":@(resourceCount),@"other":@(otherCount),
+             @"project_paths":relative.array,@"project_paths_truncated":@(relative.count<projectCount)};
+}
+
+
 static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSURL *root,
                           NSMutableDictionary *report, NSURL *reportURL, NSString **result) {
     NSFileManager *fm=NSFileManager.defaultManager;
@@ -31,7 +113,12 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
     report[@"product_type"]=manifest[@"product_type"];
     report[@"translation_units"]=@(compileSources.count);
     report[@"completed_translation_units"]=@0;
-    report[@"restart_policy"]=@"Re-run project; verified cached objects are reused. Archives and link are regenerated.";
+    report[@"restart_policy"]=@"Re-run project; verified cached objects and eligible archives may be reused. Preprocess and link always run.";
+    for(NSString *k in @[@"archive_cache_hits",@"archive_cache_misses",@"archive_cache_writes",@"archive_cache_store_failures",@"archive_cache_bypasses",@"dependency_units_captured",@"dependency_units_unavailable",@"dependency_driver_fallbacks"])report[k]=@0;
+    NSMutableDictionary *dependencyInventory=[NSMutableDictionary dictionary];
+    report[@"dependency_inventory"]=dependencyInventory;
+    NSUInteger pathBudget=2048;
+    __block BOOL dependencyDriverAvailable=YES;
 
     report[@"cache_hits"]=@0;report[@"cache_misses"]=@0;report[@"cache_writes"]=@0;report[@"cache_store_failures"]=@0;
     // Only the serial builder owns this private temporary namespace.
@@ -141,10 +228,27 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             if([lang hasPrefix:@"objective-c"])[langFlags addObject:@"-fobjc-arc"];
             NSArray *base=[[common arrayByAddingObjectsFromArray:langFlags] arrayByAddingObjectsFromArray:compileOptionsFor[i]];
             NSArray *preArgs=[[[base arrayByAddingObjectsFromArray:ppFlags] arrayByAddingObjectsFromArray:@[@"-E",@"-x",lang,input.path,@"-o",pre.path]] copy];
+            NSURL *dep=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"%lu.d",(unsigned long)i]];
             rc=stage([@"Preprocess: " stringByAppendingString:source],report,reportURL,^int{
-                return invoke(preArgs,NO);
+                if(!dependencyDriverAvailable)return invoke(preArgs,NO);
+                NSArray *withDeps=[preArgs arrayByAddingObjectsFromArray:@[@"-MD",@"-MF",dep.path,@"-MT",@"rk-input"]];
+                int status=invoke(withDeps,NO);
+                if(status){
+                    // Old embedded driver or unsupported depfile option: keep original path.
+                    dependencyDriverAvailable=NO;
+                    [fm removeItemAtURL:pre error:NULL];[fm removeItemAtURL:dep error:NULL];
+                    report[@"dependency_driver_fallbacks"]=@([report[@"dependency_driver_fallbacks"] unsignedIntegerValue]+1);
+                    fprintf(stderr,"Dependency capture failed; retrying original preprocess.\n");
+                    return invoke(preArgs,NO);
+                }
+                return 0;
             });
             if(rc)break;
+            NSDictionary *inventory=RKDependencyInventory(dep,project,sdk,resourceDir,&pathBudget);
+            if(inventory)dependencyInventory[source]=inventory;
+            NSString *depCounter=inventory?@"dependency_units_captured":@"dependency_units_unavailable";
+            report[depCounter]=@([report[depCounter] unsignedIntegerValue]+1);
+            [fm removeItemAtURL:dep error:NULL];
             NSTimeInterval hashStart=NSProcessInfo.processInfo.systemUptime;
             NSString *preHash=RKFileSHA256(pre);
             report[@"preprocessed_hash_seconds"]=@([report[@"preprocessed_hash_seconds"] doubleValue]+NSProcessInfo.processInfo.systemUptime-hashStart);
@@ -201,7 +305,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSURL *output=[work URLByAppendingPathComponent:[NSString stringWithFormat:@"rk-library-%lu.a",(unsigned long)i]];
             rc=stage([@"Create static library: " stringByAppendingString:targetName],report,reportURL,^int{
                 NSDictionary *info=nil;
-                int status=RKWriteArchive(members,output,&info);
+                int status=RKCachedArchive(members,output,compilerHash,cacheSession,report,&info);
                 if(!status){builtInfo[targetName]=info;[builtLibraries addObject:output.path];}
                 return status;
             });
@@ -213,7 +317,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             NSURL *output=[work URLByAppendingPathComponent:@"product.a"];
             NSURL *candidate=[root URLByAppendingPathComponent:[NSString stringWithFormat:@"lib%@-%@-%@.a",name,manifest[@"version"],root.lastPathComponent]];
             if(!rc)rc=stage(@"Create indexed ARM64 iOS archive",report,reportURL,^int{
-                NSDictionary *info=nil;int status=RKWriteArchive(objects,output,&info);
+                NSDictionary *info=nil;int status=RKCachedArchive(objects,output,compilerHash,cacheSession,report,&info);
                 if(!status)report[@"archive"]=info;
                 return status;
             });
