@@ -90,3 +90,29 @@ effective_workers=1, parallel_enabled=false, advisory_worker_limit=4,
 available-memory sample 12856589304 bytes. This is not a measured safe
 parallel worker limit. Warm 3/3 hit run, history selection, unique export
 filenames, standalone self-test 84 and specific output launch remain open.
+
+
+### Additional device acceptance — cold/warm build and history export
+
+User pasted the unchanged RKExtended rerun log: all three object stages
+(app/check.cpp, app/main.mm, core/core.cpp) report cache hit with exit 0;
+all 11 stages passed. No matching full warm report or journal was supplied;
+do not infer exact wall time. The 305 ms Objective-C++ preprocess remains
+a significant optimization target despite cache reuse.
+
+Following the requested restart/history test, Justin uploaded three
+uniquely named historical diagnostic exports for run
+4D53B95E-B533-4FA9-8A5F-C91D476F5734, 2026-12-21 21:39:41 UTC
+(22:39:41 CET), RecompKit 0.10.0 build 12, project RKExtended.
+Filename project, UTC timestamp and UUID agree with the report; the UUID
+is different from the subsequent edited run E0EFF401-FC9C-433C-AF4A-F899723ECBFF.
+All 11 steps passed, 22 journal records with finish steps matching the
+report, 3/3 translated, 0 hits / 3 misses / 3 writes; 1.089331 s wall time.
+Advisory limit 4, effective workers 1, parallel disabled.
+This is the original cold build and demonstrates correct historical run
+selection and named diagnostic export in the requested workflow. Device
+restart itself is not separately instrumented. The edited build time is
+0.488886 s (55.1% lower than the cold build; single observed runs only).
+The Build 12 cache and diagnostic acceptance gates pass. Standalone
+self-test 84 and specific Build 12 signed runtime result are still not
+independently documented.
