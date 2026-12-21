@@ -147,9 +147,9 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 #include "rk_project_build.h"
 #include "rk_update.h"
+#include "rk_zip_import.h"
 @interface RKController : UIViewController <UIDocumentPickerDelegate>
-@property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*projectButton,*exportButton,*diagnosticsButton,*stopButton,*importButton;
-@property(nonatomic,strong) NSURL *pendingUpdate;
+@property(nonatomic,strong) UIButton *selectButton,*localSDKButton,*buildButton,*projectButton,*exportButton,*diagnosticsButton,*stopButton,*importButton,*localImportButton;
 @property(nonatomic) NSUInteger pickerMode;
 @property(nonatomic,strong) UITextView *log;
 @property(nonatomic,strong) UILabel *statusLabel;
@@ -172,7 +172,8 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.localSDKButton=[self button:@"1. Load SDK from RecompKit folder" action:@selector(loadLocalSDK)];
     self.selectButton=[self button:@"Browse SDK folder (optional)" action:@selector(pick)];
     self.projectButton=[self button:@"2. Projects" action:@selector(pickProject)];
-    self.importButton=[self button:@"Import project / update" action:@selector(pickImport)];
+    self.importButton=[self button:@"Import ZIP (project / update)" action:@selector(pickImport)];
+    self.localImportButton=[self button:@"Import from local Imports folder" action:@selector(pickLocalImport)];
     self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Build history" style:UIBarButtonItemStylePlain target:self action:@selector(showBuildHistory)];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Storage" style:UIBarButtonItemStylePlain target:self action:@selector(showCache)];
     self.statusLabel=[UILabel new];self.statusLabel.text=@"Load an SDK to build.";self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.numberOfLines=2;
@@ -184,12 +185,17 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.buildButton.enabled=NO;self.projectButton.enabled=NO;self.exportButton.enabled=NO;self.diagnosticsButton.enabled=NO;
     self.log=[UITextView new];self.log.editable=NO;self.log.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightRegular];
     self.log.text=@"Copy your personally authorized iPhoneOS SDK folder to Files > On My iPad > RecompKit > SDK. Then tap Load SDK from RecompKit folder. The SDK is used in place, without another copy. You can also try Browse SDK folder. Place your source project in RecompKit > Projects > <name> with recompkit.json. Open Projects to choose a project or a bundled example. The compiler does not need JIT.\n";
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.importButton,self.projectButton,self.buildButton,self.stopButton,self.exportButton,self.diagnosticsButton,self.statusLabel,self.log]];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.localSDKButton,self.selectButton,self.importButton,self.localImportButton,self.projectButton,self.buildButton,self.stopButton,self.exportButton,self.diagnosticsButton,self.statusLabel,self.log]];
     stack.axis=UILayoutConstraintAxisVertical;stack.spacing=12;stack.translatesAutoresizingMaskIntoConstraints=NO;
     [self.view addSubview:stack];UILayoutGuide *g=self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:20],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-20],[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:24],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-24]]];
     // Make the shared Documents folder discoverable even on a fresh install.
     NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    if(documents){
+        NSURL *imports=[documents URLByAppendingPathComponent:@"Imports" isDirectory:YES];
+        if(RKImportAbsent(imports))
+            [NSFileManager.defaultManager createDirectoryAtURL:imports withIntermediateDirectories:NO attributes:nil error:NULL];
+    }
     if(documents){
         NSURL *instructions=[documents URLByAppendingPathComponent:@"SDK-IMPORT.txt"];
         if(![NSFileManager.defaultManager fileExistsAtPath:instructions.path]){
@@ -246,35 +252,47 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)pickImport {
     if(self.busy)return;
-    self.pickerMode=self.pendingUpdate?2:1;
-    UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeDirectory] asCopy:NO];
+    self.pickerMode=1;
+    UIDocumentPickerViewController *p=[[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP] asCopy:YES];
     p.delegate=self;[self presentViewController:p animated:YES completion:nil];
 }
-- (void)resetImportPicker {
-    self.pendingUpdate=nil;self.pickerMode=0;
-    [self.importButton setTitle:@"Import project / update" forState:UIControlStateNormal];
+- (void)pickLocalImport {
+    if(self.busy)return;
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *inbox=RKProjectChild(documents,@"Imports",YES);
+    NSArray *items=inbox?[NSFileManager.defaultManager contentsOfDirectoryAtURL:inbox includingPropertiesForKeys:nil options:0 error:NULL]:nil;
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Local Imports"
+        message:@"Put an update ZIP or extracted project folder in Files > On My iPad > this RecompKit > Imports. Existing base projects are detected automatically."
+        preferredStyle:UIAlertControllerStyleAlert];
+    NSUInteger count=0;
+    for(NSURL *item in items){
+        if(count>=15)break;
+        if(![item.pathExtension.lowercaseString isEqual:@"zip"]&&!RKProjectChild(item,@"recompkit.json",NO))continue;
+        count++;
+        [a addAction:[UIAlertAction actionWithTitle:item.lastPathComponent style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            [self importZIPItem:item];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
-- (void)importSelected:(NSURL *)source update:(NSURL *)update {
+- (void)importZIPItem:(NSURL *)source {
     if(self.busy||!source)return;
-    [self resetImportPicker];
-    self.busy=YES;self.importButton.enabled=NO;
-    self.statusLabel.text=@"Copying and verifying project…";
+    self.pickerMode=0;self.busy=YES;self.importButton.enabled=NO;self.localImportButton.enabled=NO;
+    self.statusLabel.text=@"Reading and verifying import…";
     [self append:@"Importing into a new folder. Existing projects stay unchanged."];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
         BOOL scoped=[source startAccessingSecurityScopedResource];
-        BOOL updateScoped=update&&[update startAccessingSecurityScopedResource];
         NSString *name=nil,*problem=nil;
         @try {
             NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
             NSURL *projects=RKProjectChild(documents,@"Projects",YES);
-            name=RKImportProjectOrUpdate(projects,source,update,&problem);
+            NSURL *inbox=RKProjectChild(documents,@"Imports",YES);
+            name=RKImportZIPOrFolder(source,projects,inbox,&problem);
         } @catch(NSException *ex){problem=ex.reason?:@"Import failed.";}
-        @finally {
-            if(updateScoped)[update stopAccessingSecurityScopedResource];
-            if(scoped)[source stopAccessingSecurityScopedResource];
-        }
+        @finally {if(scoped)[source stopAccessingSecurityScopedResource];}
         dispatch_async(dispatch_get_main_queue(),^{
-            self.busy=NO;self.importButton.enabled=YES;
+            self.busy=NO;self.importButton.enabled=YES;self.localImportButton.enabled=YES;
             self.statusLabel.text=name?@"Project imported. Choose Projects to build.":@"Import refused. Original unchanged.";
             [self append:name?[NSString stringWithFormat:@"Ready: Projects/%@. No build was started.",name]:problem?:@"Import failed."];
         });
@@ -282,21 +300,14 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     NSURL *url=urls.firstObject;
-    if(!url){[self resetImportPicker];return;}
+    if(!url){self.pickerMode=0;return;}
     if(self.pickerMode==0){[self append:@"SDK folder selected."];[self acceptSDK:url local:NO];return;}
-    if(self.pickerMode==2){NSURL *update=self.pendingUpdate;[self importSelected:url update:update];return;}
-    BOOL scoped=[url startAccessingSecurityScopedResource];
-    BOOL isUpdate=RKProjectChild(url,@"update-plan.json",NO)!=nil;
-    if(scoped)[url stopAccessingSecurityScopedResource];
-    if(isUpdate){
-        self.pendingUpdate=url;
-        [self.importButton setTitle:@"Select previous SelfHostProject" forState:UIControlStateNormal];
-        [self append:@"Update folder selected. Tap Select previous SelfHostProject and choose the previous version in Files. A separate verified copy will be imported."];
-    }else [self importSelected:url update:nil];
+    [self importZIPItem:url];
 }
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
-    if(self.pickerMode){[self resetImportPicker];[self append:@"Import cancelled. No project changed."];}
+    if(self.pickerMode)[self append:@"Import cancelled. No project changed."];
     else [self append:@"SDK folder picker cancelled."];
+    self.pickerMode=0;
 }
 - (void)stageChanged:(NSNotification *)note {
     NSString *name=note.userInfo[@"name"];
