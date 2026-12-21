@@ -22,6 +22,9 @@ CASES = {
     "target-cold": ("RKTargetSettingsExample", 8, 8, 0, 8, [2,2], 22),
     "target-warm": ("RKTargetSettingsExample", 8, 8, 8, 0, [2,2], 22),
     "target-left-change": ("RKTargetSettingsExample", 8, 8, 6, 2, [2,2], 22),
+    "multi-cold": ("RKMultiTarget", 99, 99, 0, 99, [32,32,33], 205),
+    "multi-warm": ("RKMultiTarget", 99, 99, 99, 0, [32,32,33], 205),
+    "multi-math-change": ("RKMultiTarget", 99, 99, 67, 32, [32,32,33], 205),
     "scale-warm": ("RKScaleExample", 260, 260, 260, 0, [128, 128], 526),
     "stress-checkpoint": ("RKStressExample", 1024, 12, 0, 12, [], 25),
     "stress-resume": ("RKStressExample", 1024, 1024, 12, 1012, [255]*4, 2056),
@@ -190,6 +193,36 @@ def inspect(report, records, case, artifact=None):
                     expected_deltas.append(dict(name=name,cache_hits=int(not miss),cache_misses=int(miss)))
                 require(records is not None and records.get("object_deltas") == expected_deltas,
                         "object cache hit/miss transitions do not match target expectation")
+            if case.startswith("multi-"):
+                # Pin the tested fixture, including target order and effective
+                # settings; aggregate counter totals alone are insufficient.
+                fixture_spec = importlib.util.spec_from_file_location(
+                    "rk_multi_fixture", Path(__file__).with_name("prepare-cmake-fixture.py"))
+                fixture = importlib.util.module_from_spec(fixture_spec)
+                fixture_spec.loader.exec_module(fixture)
+                expected_manifest = fixture.manifest()
+                require(isinstance(manifest, dict) and all(
+                    manifest.get(k) == v for k, v in expected_manifest.items())
+                    and manifest.get("static_libraries", []) == []
+                    and manifest.get("embedded_frameworks", []) == []
+                    and manifest.get("product_type", "app") == "app",
+                    "multi-target fixture manifest or settings differ")
+                archive_counts = {"Engine": 33, "Math": 32, "Data": 32}
+                require(isinstance(libs, dict) and set(libs) == set(archive_counts)
+                        and all(isinstance(libs[k], dict) and libs[k].get("objects") == v
+                                for k, v in archive_counts.items()),
+                        "wrong multi-target archive identities")
+                require(report.get("resource_files") == 1 and report.get("resource_bytes") == 12,
+                        "unexpected fixture resource inventory")
+                object_names = ["Object: " + p for p in expected_manifest["sources"]]
+                object_names += ["Object: " + p for target in expected_manifest["library_targets"]
+                                 for p in target["sources"]]
+                expected_deltas = []
+                for object_name in object_names:
+                    miss = case == "multi-cold" or (case == "multi-math-change" and object_name.startswith("Object: math/"))
+                    expected_deltas.append(dict(name=object_name, cache_hits=int(not miss), cache_misses=int(miss)))
+                require(records is not None and records.get("object_deltas") == expected_deltas,
+                        "object cache hit/miss transitions do not match multi-target expectation")
             if case == "stress-checkpoint":
                 require(report.get("stop_reason") == "checkpoint_test" and report.get("checkpoint_limit") == 12,
                         "expected cooperative stop after 12 objects")
@@ -247,7 +280,7 @@ def read_run(folder, case, legacy=False, artifact=None):
     # A missing Build 9+ journal is a diagnostic failure, not a legacy export.
     build = report.get("app_build")
     legacy_allowed = legacy and isinstance(build, str) and build in tuple(str(i) for i in range(1,9))
-    records = journal.read_journal(path,include_object_deltas=case.startswith("target-")) if path.exists() or not legacy_allowed else None
+    records = journal.read_journal(path,include_object_deltas=case.startswith(("target-", "multi-"))) if path.exists() or not legacy_allowed else None
     return report, inspect(report, records, case, artifact)
 
 
@@ -315,7 +348,7 @@ def main():
     verify.add_argument("--artifact", type=Path)
     verify.add_argument("--legacy-report-only", action="store_true", help="explicitly allow missing journals for builds 1–8")
     comp = sub.add_parser("compare")
-    comp.add_argument("--case", required=True, choices=["scale-warm", "stress-warm", "target-warm"])
+    comp.add_argument("--case", required=True, choices=["scale-warm", "stress-warm", "target-warm", "multi-warm"])
     comp.add_argument("--baseline", nargs="+", required=True, type=Path)
     comp.add_argument("--candidate", nargs="+", required=True, type=Path)
     comp.add_argument("--legacy-report-only", action="store_true")
