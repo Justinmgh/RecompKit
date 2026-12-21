@@ -30,6 +30,8 @@ class ImportPlan(unittest.TestCase):
     def test_dependency_order(self):
         p=self.plan()
         self.assertEqual(p["archive_order_candidate"],["Engine","Data"])
+        self.assertEqual(p["candidate_target_deps"],["Engine=Data"])
+        self.assertEqual(p["total_compiled_sources"],3)
         self.assertEqual(p["status"],"needs_compile_and_link_review")
     def test_unknown_config(self):
         with self.assertRaises(ValueError): self.plan("Debug")
@@ -52,3 +54,8 @@ class ImportPlan(unittest.TestCase):
         (self.root/"Data.json").unlink()
         (self.root/"Data.json").symlink_to(self.root/"Engine.json")
         with self.assertRaises(ValueError): self.plan()
+    def test_native_archive_limit(self):
+        target=json.loads((self.root/"Data.json").read_text())
+        target["sources"]=[{"path":f"src/{i}.cpp","compileGroupIndex":0} for i in range(513)]
+        self.write("Data.json",target)
+        self.assertEqual(self.plan()["status"],"blocked")
