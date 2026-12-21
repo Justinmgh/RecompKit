@@ -142,3 +142,23 @@ source bytes were not independently inspected. Signed installation,
 launch, compiler self-test (84) and the extended fixture still require
 device evidence. Keep Build 10 installed separately. Do not start a
 cloud build for these tests.
+
+
+### Extended fixture runtime follow-up — 2026-12-21
+
+Justin confirmed the initial RKExtended launch displayed Result: 42,
+Resources: OK and Metal: available. His subsequent screenshot at 22:16 CET
+shows the RKExtended app with Result: 43, Resources: OK and Metal: available
+after the requested RK_CORE change from 2 to 3. This establishes the
+observed runtime result and successful application launch after the
+header edit; the fixture combines C++, Objective-C++, a source-built
+archive, forced includes, zlib and Metal availability on this device.
+
+The three subsequent uploaded diagnostics (report(6).json, build(6).log,
+stages(3).ndjson) are byte-identical to the earlier self-host diagnostics
+from Build 10, not the RKExtended run. Exact warm-cache counts (3 hits)
+and edited-header counts (2 hits, 1 miss), timing, self-test result 84
+and actual weak-link load-command inspection remain unverified. Do not
+classify the cache invalidation performance gate as passed based on
+the screenshot alone. A later batch should make diagnostic exports
+unambiguous by including the project name and unique run ID in filenames.
