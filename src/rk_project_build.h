@@ -88,6 +88,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
         // Every setting ends up in the argument list that feeds the cache key.
         NSMutableArray<NSString *> *optimizationFor=[NSMutableArray array];
         NSMutableArray<NSArray *> *ppFlagsFor=[NSMutableArray array];
+        NSMutableArray<NSArray *> *compileOptionsFor=[NSMutableArray array];
         __block NSString *settingsFailure=nil;
         NSString *(^includeFailure)(NSMutableArray *,NSArray *)=^NSString *(NSMutableArray *flags,NSArray *dirs){
             for(NSString *include in dirs){
@@ -105,10 +106,19 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             [defines addEntriesFromDictionary:target[@"defines"]?:@{}];
             for(NSString *key in [[defines allKeys] sortedArrayUsingSelector:@selector(compare:)])
                 [flags addObject:[NSString stringWithFormat:@"-D%@=%@",key,defines[key]]];
+            // Forced includes are expanded by the preprocessor exactly once.
+            NSArray *forced=[(manifest[@"forced_includes"]?:@[]) arrayByAddingObjectsFromArray:target[@"forced_includes"]?:@[]];
+            for(NSString *relative in forced){
+                NSURL *header=RKProjectChild(project,relative,NO);
+                if(!header){failure=@"Forced include disappeared.";break;}
+                [flags addObjectsFromArray:@[@"-include",header.path]];
+            }
+            NSArray *options=target[@"compiler_options"]?:manifest[@"compiler_options"]?:@[];
             if(failure&&!settingsFailure)settingsFailure=failure;
             for(NSUInteger n=0;n<count;n++){
                 [optimizationFor addObject:target[@"optimization"]?:manifest[@"optimization"]];
                 [ppFlagsFor addObject:flags];
+                [compileOptionsFor addObject:options];
             }
         };
         addSettings(@{},[sources count]);
@@ -129,7 +139,7 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             if([lang containsString:@"++"])[langFlags addObject:@"-std=c++20"];
             else if([lang isEqualToString:@"c"])[langFlags addObject:@"-std=c17"];
             if([lang hasPrefix:@"objective-c"])[langFlags addObject:@"-fobjc-arc"];
-            NSArray *base=[common arrayByAddingObjectsFromArray:langFlags];
+            NSArray *base=[[common arrayByAddingObjectsFromArray:langFlags] arrayByAddingObjectsFromArray:compileOptionsFor[i]];
             NSArray *preArgs=[[[base arrayByAddingObjectsFromArray:ppFlags] arrayByAddingObjectsFromArray:@[@"-E",@"-x",lang,input.path,@"-o",pre.path]] copy];
             rc=stage([@"Preprocess: " stringByAppendingString:source],report,reportURL,^int{
                 return invoke(preArgs,NO);
@@ -246,6 +256,8 @@ static NSURL *RKRunProject(NSURL *project, NSURL *sdk, NSString *sdkVersion, NSU
             }
             if(embeddedFrameworks.count)[args addObjectsFromArray:@[@"-rpath",@"@executable_path/Frameworks"]];
             for(NSString *framework in manifest[@"frameworks"])[args addObjectsFromArray:@[@"-framework",framework]];
+            for(NSString *framework in manifest[@"weak_frameworks"])[args addObjectsFromArray:@[@"-weak_framework",framework]];
+            for(NSString *library in manifest[@"system_libraries"])[args addObject:[@"-l" stringByAppendingString:library]];
             [args addObjectsFromArray:@[@"-lSystem",@"-lobjc",@"-lc++"]];
             NSNumber *inputBytes=RKFileInputBytes(linkInputs);
             if(!inputBytes){fprintf(stderr,"Cannot measure link inputs.\n");return 11;}
