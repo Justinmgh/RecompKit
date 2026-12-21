@@ -113,6 +113,30 @@ static NSString *CheckDefines(id defines) {
     }
     return nil;
 }
+// Structured schema-2 settings only; never accept arbitrary compiler flags.
+static NSString *CheckForcedIncludes(id paths, NSURL *root) {
+    if(![paths isKindOfClass:NSArray.class]||[paths count]>32)
+        return @"forced_includes must list up to 32 project-relative files.";
+    NSMutableSet *seen=[NSMutableSet set];
+    for(id path in paths){
+        if(!Relative(path)||!RKProjectChild(root,path,NO)||[seen containsObject:[path lowercaseString]])
+            return @"Invalid, linked, missing or duplicate forced include.";
+        [seen addObject:[path lowercaseString]];
+    }
+    return nil;
+}
+static NSString *CheckCompilerOptions(id options) {
+    NSSet *allowed=[NSSet setWithArray:@[@"-fno-strict-aliasing",@"-fwrapv",@"-fno-omit-frame-pointer"]];
+    if(![options isKindOfClass:NSArray.class]||[options count]>allowed.count)
+        return @"compiler_options must be a bounded allowlisted array.";
+    NSMutableSet *seen=[NSMutableSet set];
+    for(id option in options){
+        if(![option isKindOfClass:NSString.class]||![allowed containsObject:option]||[seen containsObject:option])
+            return @"Unsupported or duplicate compiler option.";
+        [seen addObject:option];
+    }
+    return nil;
+}
 static BOOL ValidOptimization(id optimization) {
     return [optimization isKindOfClass:NSString.class] && [@[@"0",@"1",@"2",@"3",@"s",@"z"] containsObject:optimization];
 }
@@ -173,12 +197,14 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id input=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
     if (![input isKindOfClass:NSDictionary.class]) return Reject(diagnostic,@"Manifest must be a JSON object.");
     NSDictionary *d=input;
-    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks",@"file_sharing"]];
+    NSSet *allowed=[NSSet setWithArray:@[@"schema",@"name",@"bundle_id",@"version",@"build",@"sources",@"include_dirs",@"defines",@"optimization",@"frameworks",@"static_libraries",@"product_type",@"library_targets",@"resources",@"embedded_frameworks",@"file_sharing",@"forced_includes",@"compiler_options",@"system_libraries",@"weak_frameworks"]];
     for (NSString *key in d) if (![allowed containsObject:key])
         return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported manifest key: %@",key]);
     if (![d[@"schema"] isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)d[@"schema"])==CFBooleanGetTypeID() || (![d[@"schema"] isEqual:@1] && ![d[@"schema"] isEqual:@2]))
         return Reject(diagnostic,@"Manifest schema must be 1 or 2.");
     BOOL v2=[d[@"schema"] isEqual:@2];
+    if(!v2&&(d[@"forced_includes"]||d[@"compiler_options"]||d[@"system_libraries"]||d[@"weak_frameworks"]))
+        return Reject(diagnostic,@"Extended compiler and linker settings require schema 2.");
     if (!Match(d[@"name"],@"\\A[A-Za-z][A-Za-z0-9_-]*\\z",64) ||
         !Match(d[@"bundle_id"],@"\\A[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+\\z",128))
         return Reject(diagnostic,@"Invalid name or reverse-DNS bundle_id.");
@@ -207,11 +233,13 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     for(id item in targets){
         if(![item isKindOfClass:NSDictionary.class]||(!v2&&[item count]!=2))
             return Reject(diagnostic,@"Each library target must have only name and sources (per-target settings require schema 2).");
-        NSSet *targetKeys=[NSSet setWithArray:@[@"name",@"sources",@"include_dirs",@"defines",@"optimization"]];
+        NSSet *targetKeys=[NSSet setWithArray:@[@"name",@"sources",@"include_dirs",@"defines",@"optimization",@"forced_includes",@"compiler_options"]];
         for(NSString *key in item)if(![targetKeys containsObject:key])
             return Reject(diagnostic,[NSString stringWithFormat:@"Unsupported library target key: %@",key]);
         if(item[@"include_dirs"]){NSString *why=CheckIncludes(item[@"include_dirs"],root);if(why)return Reject(diagnostic,why);}
         if(item[@"defines"]){NSString *why=CheckDefines(item[@"defines"]);if(why)return Reject(diagnostic,why);}
+        if(item[@"forced_includes"]){NSString *why=CheckForcedIncludes(item[@"forced_includes"],root);if(why)return Reject(diagnostic,why);}
+        if(item[@"compiler_options"]){NSString *why=CheckCompilerOptions(item[@"compiler_options"]);if(why)return Reject(diagnostic,why);}
         if(item[@"optimization"]&&!ValidOptimization(item[@"optimization"]))
             return Reject(diagnostic,@"Target optimization must be 0, 1, 2, 3, s or z as a string.");
         id targetName=item[@"name"],targetSources=item[@"sources"];
@@ -235,11 +263,45 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id optimization=d[@"optimization"]?:@"1";
     if (!ValidOptimization(optimization))
         return Reject(diagnostic,@"optimization must be 0, 1, 2, 3, s or z as a string.");
+    NSArray *forced=d[@"forced_includes"]?:@[];
+    why=CheckForcedIncludes(forced,root);
+    if(why)return Reject(diagnostic,why);
+    why=CheckCompilerOptions(d[@"compiler_options"]?:@[]);
+    if(why)return Reject(diagnostic,why);
+    // Library targets append forced includes in declaration order. The
+    // effective list must stay within the same bound and be duplicate-free.
+    for(NSDictionary *target in targets){
+        NSArray *effective=[forced arrayByAddingObjectsFromArray:target[@"forced_includes"]?:@[]];
+        why=CheckForcedIncludes(effective,root);
+        if(why)return Reject(diagnostic,why);
+    }
     NSArray *frameworks=d[@"frameworks"]?:(archive?@[]:@[@"UIKit",@"Foundation"]);
     if (![frameworks isKindOfClass:NSArray.class] || frameworks.count>32||(archive&&frameworks.count))
         return Reject(diagnostic,@"frameworks must be an array of up to 32 SDK framework names.");
     for (id name in frameworks) if (!Match(name,@"\\A[A-Za-z][A-Za-z0-9_]*\\z",64))
         return Reject(diagnostic,@"Invalid SDK framework name.");
+    if(archive&&(d[@"system_libraries"]||d[@"weak_frameworks"]))
+        return Reject(diagnostic,@"Extended linker settings require an app manifest.");
+    NSArray *systems=d[@"system_libraries"]?:@[];
+    NSSet *allowedSystems=[NSSet setWithArray:@[@"z",@"bz2",@"sqlite3",@"iconv",@"xml2",@"resolv"]];
+    if(![systems isKindOfClass:NSArray.class]||systems.count>allowedSystems.count)
+        return Reject(diagnostic,@"system_libraries must list allowlisted SDK library names.");
+    NSMutableSet *seenSystems=[NSMutableSet set];
+    for(id library in systems){
+        if(![library isKindOfClass:NSString.class]||![allowedSystems containsObject:library]||[seenSystems containsObject:library])
+            return Reject(diagnostic,@"Unsupported or duplicate SDK system library.");
+        [seenSystems addObject:library];
+    }
+    NSArray *weak=d[@"weak_frameworks"]?:@[];
+    if(![weak isKindOfClass:NSArray.class]||weak.count>32||frameworks.count+weak.count>32)
+        return Reject(diagnostic,@"Strong and weak SDK frameworks are limited to 32 combined.");
+    NSMutableSet *seenFrameworks=[NSMutableSet set];
+    for(NSString *framework in frameworks)[seenFrameworks addObject:framework.lowercaseString];
+    for(id framework in weak){
+        if(!Match(framework,@"\\A[A-Za-z][A-Za-z0-9_]*\\z",64)||[seenFrameworks containsObject:[framework lowercaseString]])
+            return Reject(diagnostic,@"Invalid, duplicate or already strong-linked weak framework.");
+        [seenFrameworks addObject:[framework lowercaseString]];
+    }
     NSArray *libraries=d[@"static_libraries"]?:@[];
     NSUInteger libraryLimit=v2?256:128;
     if(![libraries isKindOfClass:NSArray.class]||libraries.count>libraryLimit||(archive&&libraries.count))
@@ -280,8 +342,11 @@ NSDictionary *RKLoadProjectManifest(NSURL *root, NSString **diagnostic) {
     id sharing=d[@"file_sharing"];
     if(sharing&&(!v2||archive||![sharing isKindOfClass:NSNumber.class]||CFGetTypeID((__bridge CFTypeRef)sharing)!=CFBooleanGetTypeID()))
         return Reject(diagnostic,@"file_sharing must be a boolean in an app manifest with schema 2.");
-    return @{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
-             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded,@"file_sharing":@([sharing boolValue])};
+    NSMutableDictionary *normalized=[@{@"schema":v2?@2:@1,@"name":d[@"name"],@"bundle_id":d[@"bundle_id"],@"version":version,@"build":build,
+             @"sources":sources,@"include_dirs":includes,@"defines":defines,@"optimization":optimization,@"frameworks":frameworks,@"static_libraries":libraries,@"product_type":product,@"library_targets":targets,@"resources":resources,@"embedded_frameworks":embedded,@"file_sharing":@([sharing boolValue])} mutableCopy];
+    for(NSString *key in @[@"forced_includes",@"compiler_options",@"system_libraries",@"weak_frameworks"])
+        if(d[key])normalized[key]=d[key];
+    return normalized;
 }
 static NSString *Hex(unsigned char *bytes) {
     NSMutableString *hex=[NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH*2];
