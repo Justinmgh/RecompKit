@@ -83,3 +83,30 @@ with Build 12, sign separately, load SDK and run self-test (84).
 parser and worker policy compiled on Linux. Native Objective-C/UIKit,
 Clang driver depfile behavior on iPad, archive-cache integration and
 performance remain untested here. No cloud build or Copilot session.
+
+
+## Device evidence — 2026-12-21 (edited RKMultiTarget)
+
+Justin confirmed separate Build 13 installation. Report(8).json,
+build(8).log and stages(5).ndjson identify RecompKit 0.11.0 / build 13,
+RKMultiTarget run FC21D789-44DF-4738-9FFF-AB83D047D399, started
+22:09:06 UTC (23:09:06 CET). Status passed_project_build. All 205
+stages exit 0; 410 ordered journal start/finish records agree with
+report and final counters.
+
+- 99/99 TUs, 67 hits / 32 misses / 32 writes, no cache store failures.
+  Journal deltas show exactly the 32 Math TUs missed, all others hit.
+- 2 archive hits (Engine 33 members, Data 32), 1 archive miss and write
+  (Math 32), no archive cache store failure or bypass.
+- All 99 dependency inventories captured, no unavailable or driver
+  fallback. Exactly the 32 Math units list generated/factor.h.
+  app/main.mm lists 2 project paths, 1187 SDK and 24 toolchain inputs.
+- Wall time 0.924047 s; preprocess 0.478774 s; object 0.173310 s;
+  archive 0.010802 s; link 0.069994 s. Peak sampled footprint 136594488
+  bytes; minimum sampled headroom 12748471240 bytes; max thermal state 0.
+  Actual workers 1, parallel disabled.
+- Expected edited runtime result 1936; not supplied yet. Cold/warm
+  logs and archive SHA comparison against the cold run are pending.
+  The archive cache worked functionally; its ~10.8 ms phase does not
+  yet establish a speed win for these small archives. Do not compare
+  different build variants as controlled benchmarks.
