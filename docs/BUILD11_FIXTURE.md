@@ -99,3 +99,7 @@ Not yet verified: actual CMake-generated iOS records, Objective-C++/UIKit
 compilation, ARM64 Mach-O archives and linkage, actual iPad cache hits,
 IPA packaging, signing and launch. The project fixture is preparatory work;
 it does not require or initiate a new RecompKit bootstrap.
+
+## Device acceptance update (2026-12-21)
+
+The tester reported a successful iPad build and launch with the existing RecompKit Build 10. The supplied screenshot shows `Result: 1904` and `Resources: OK`. The separately supplied IPA passed ZIP CRC checks, contains the expected app executable, Info.plist and exact `resource-ok\n` asset, and its executable is a thin ARM64 Mach-O executable (iOS platform 2, minimum iOS 16.0). Bundle ID: `dev.recompkit.multitarget`; IPA size: 77,972 bytes; SHA-256: `cd0267373975f932e4452198779aa62e88c6a3cc1c6c3f207cce3d4357addda8`. The Mach-O contains a code-signature load command; signature validity was not independently verified. Screenshot confirms the reported installed app launch; no independent byte-for-byte match to the signed installed app is claimed. No device build report or journal was supplied, so cache hit/miss counts, wall time, memory, cold/warm status and individual archive stages remain unverified. Next: unchanged rebuild, then header-change acceptance (expected output 1936; expected 32 misses/67 hits if cache is retained). No new cloud run is required.
