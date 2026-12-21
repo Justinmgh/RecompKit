@@ -83,7 +83,7 @@ def source_inventory(target, root, source_root):
 def preflight(root, entries, target, *, source_root=None, name, bundle_id,
               frameworks=("UIKit", "Foundation"), libraries=(), exclude=(),
               library_targets=(), per_target_settings=False, resources=(), target_deps=(),
-              library_target_jsons=None):
+              library_target_jsons=None, system_libraries=(), weak_frameworks=()):
     root = pathlib.Path(root).resolve(strict=True)
     source_root = pathlib.Path(source_root or root).resolve(strict=True)
     if not root.is_dir() or not source_root.is_dir():
@@ -95,7 +95,7 @@ def preflight(root, entries, target, *, source_root=None, name, bundle_id,
     # Use the same options and validation as the actual converter.
     options = dict(exclude=exclude, library_targets=library_targets,
                    per_target_settings=per_target_settings, resources=resources,
-                   target_deps=target_deps)
+                   target_deps=target_deps, system_libraries=system_libraries, weak_frameworks=weak_frameworks)
     compile_report = compiler.audit(root, entries, name, bundle_id,
                                     frameworks, libraries, **options)
     # Optional File API records let us cross-check dependency archive source
@@ -182,6 +182,8 @@ def main():
     parser.add_argument("--target-deps", action="append", default=[])
     parser.add_argument("--per-target-settings", action="store_true")
     parser.add_argument("--resource", action="append", default=[])
+    parser.add_argument("--system-library", action="append", default=[])
+    parser.add_argument("--weak-framework", action="append", default=[])
     args = parser.parse_args()
     try:
         db = args.compile_database
@@ -203,7 +205,8 @@ def main():
             libraries=args.static_library, exclude=args.exclude,
             library_targets=args.library_target, target_deps=args.target_deps,
             per_target_settings=args.per_target_settings, resources=args.resource,
-            library_target_jsons=library_target_jsons)
+            library_target_jsons=library_target_jsons,
+            system_libraries=args.system_library, weak_frameworks=args.weak_framework)
         print(json.dumps(report, indent=2, ensure_ascii=True))
         return 2 if report["status"] == "blocked" else 0
     except (OSError, ValueError, TypeError, KeyError, RecursionError) as error:
