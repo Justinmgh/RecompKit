@@ -3,8 +3,7 @@
 This batch changes the on-device manifest loader and native build pipeline,
 as well as the host converter, combined preflight and portable exporter.
 It requires a new Build 11 compiler binary; the current Build 10 app
-intentionally rejects the new manifest keys. No IPA was built for this
-candidate yet. Old manifests omit the optional keys and keep the original
+intentionally rejects the new manifest keys. An IPA has now been built locally on the target iPad (see device evidence below). Old manifests omit the optional keys and keep the original
 argument construction and normalized report fields.
 
 ## Manifest schema 2 additions
@@ -106,8 +105,40 @@ known-good installation merely to test a candidate.
   were added for later local macOS preflight. Shell syntax is checked here,
   but macOS/Foundation/Apple Clang and the embedded iOS compiler are not
   present in this Linux environment; those new native tests were not run.
-- No new cloud build or Copilot session. No new IPA or release exists yet.
+- No new cloud build or Copilot session. A locally produced unsigned candidate IPA is reported below; no GitHub release was made.
 - Archive caching is intentionally deferred: the observed 99-source
   fixture spent only 4.4 ms (0.4% of wall time) in archive creation, and
   incorrect cache reuse would risk link correctness. Measure larger
   archives first; preserving source/cache correctness is more important.
+
+
+## Device evidence — 2026-12-21, Build 11 self-host
+
+User-provided report(4).json, build(4).log and stages(1).ndjson
+record a successful Build 10 (0.8.0) -> Build 11 (0.9.0) build starting
+21:03:56 UTC (22:03:56 CET) on iPadOS 27.4 (24D5036h), Clang 22.1.8,
+local SDK 18.2. The manifest identifies RecompKit11, bundle
+dev.recompkit.selfhost11, build 11; all 162 archive paths match the
+previously supplied manifest in order.
+
+- Status: passed_project_build; 21/21 successful stages (exit 0).
+- 42 journal records: 21 ordered start/finish pairs, finish records
+  exactly match the report stages. No cache store failures.
+- Translation units: 8/8; 0 hits, 8 misses, 8 cache writes.
+- Wall time 3.6964 s; CPU 3.3550 s; preprocess 0.4373 s, object
+  0.6402 s, link 0.4275 s, package 1.3169 s, other stages 0.4455 s,
+  outside stages 0.4290 s.
+- Sampled peak physical footprint 166806848 bytes; sampled peak resident
+  415236096 bytes; thermal state 0 at start/end.
+- 297 resource files (15045384 bytes), 162 static libraries.
+- Mach-O validation passed, iOS platform 2; deployment minimum 16.0,
+  SDK 18.2. Presence of a signature command is not proof of valid signing.
+- Output RecompKit11-0.9.0-5C5B9214-5E6D-4610-B742-50C3476E7346.ipa,
+  109020593 bytes, reported SHA-256
+  6bb669c177c38f9e1b198b7e5cf8a2474afcaa434e2a666860a578f4484d728f.
+
+Gate: local compilation/link/package passed. The IPA itself and exact
+source bytes were not independently inspected. Signed installation,
+launch, compiler self-test (84) and the extended fixture still require
+device evidence. Keep Build 10 installed separately. Do not start a
+cloud build for these tests.
