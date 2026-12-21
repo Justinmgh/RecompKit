@@ -110,3 +110,27 @@ report and final counters.
   The archive cache worked functionally; its ~10.8 ms phase does not
   yet establish a speed win for these small archives. Do not compare
   different build variants as controlled benchmarks.
+
+
+### Edited runtime and warm-device acceptance
+
+Justin confirmed the header test was performed in reverse order (8 -> 7).
+Screenshot at 23:13 CET shows RKMultiTarget Result: 1904, Resources: OK,
+as expected with RK_FACTOR=7.
+
+The uniquely named warm-run diagnostics identify build 13, run
+7CCD80CE-5A19-4140-997A-0C89BE39F941, started 22:16:59 UTC (23:16:59 CET).
+All 205 stages exit 0; ordered journal records and final counters agree.
+99/99 object hits, 3/3 archive hits, 0 misses, writes or store failures.
+All three archive SHA-256 values equal the previous edited-run values.
+Dependency capture 99/99, no fallback. Wall 0.811810 s, a 12.15% reduction
+relative to the edited run (not a controlled archive-specific benchmark).
+Phase: preprocess 0.457155 s; object
+0.086256 s; archive 0.008630 s; link 0.073495 s.
+Sampled peak physical footprint 180962360 bytes, minimum headroom
+12704332744 bytes, max thermal 0, effective workers 1.
+No full cold-run report supplied; a warm signed launch and standalone
+Build 13 self-test (84) are not separately documented. Header/archival
+correctness and warm cache gates pass. Preprocessing remains dominant
+(~56.3% of warm wall time). Archive timing must be measured against
+uncached generation before claiming a benefit.
