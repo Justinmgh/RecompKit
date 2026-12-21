@@ -11,6 +11,7 @@
 #import "rk_project_list.h"
 #import "rk_sdk.h"
 #import "rk_project.h"
+#include "rk_worker_policy.h"
 #import <CommonCrypto/CommonDigest.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -155,6 +156,7 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     self.localSDKButton=[self button:@"1. Load SDK from RecompKit folder" action:@selector(loadLocalSDK)];
     self.selectButton=[self button:@"Browse SDK folder (optional)" action:@selector(pick)];
     self.projectButton=[self button:@"2. Projects" action:@selector(pickProject)];
+    self.navigationItem.leftBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Build history" style:UIBarButtonItemStylePlain target:self action:@selector(showBuildHistory)];
     self.navigationItem.rightBarButtonItem=[[UIBarButtonItem alloc] initWithTitle:@"Storage" style:UIBarButtonItemStylePlain target:self action:@selector(showCache)];
     self.statusLabel=[UILabel new];self.statusLabel.text=@"Load an SDK to build.";self.statusLabel.textColor=UIColor.secondaryLabelColor;self.statusLabel.numberOfLines=2;
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(stageChanged:) name:@"RKBuildStage" object:nil];
@@ -326,6 +328,16 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
        @"compiler":([NSString stringWithUTF8String:ioscc_version()?:"unknown"]?:@"unknown"),@"os":pi.operatingSystemVersionString,@"physical_memory_bytes":@(pi.physicalMemory),
        @"active_processors":@(pi.activeProcessorCount),@"thermal_start":@(pi.thermalState),@"status":@"running",@"journal_file":@"stages.ndjson",@"snapshot_interval_stages":@64,
        @"steps":[NSMutableArray array],@"started":[[NSDate date] description]} mutableCopy];
+    report[@"run_id"]=root.lastPathComponent;
+    report[@"project_folder"]=self.projectRoot.lastPathComponent?:@"SelfTest";
+    NSDictionary *capacity=RKResourceDiagnostics(NSHomeDirectory(),0);
+    uint64_t available=[capacity[@"os_proc_available_memory_bytes"] unsignedLongLongValue];
+    report[@"execution_policy"]=@{@"effective_workers":@1,
+       @"advisory_worker_limit":@(RKAdvisoryWorkerLimit(available,pi.physicalMemory,
+          (unsigned)pi.activeProcessorCount,pi.lowPowerModeEnabled||pi.thermalState>=NSProcessInfoThermalStateFair)),
+       @"available_memory_bytes":@(available),@"reserve_bytes":@(1024ULL<<20),
+       @"assumed_bytes_per_worker":@(512ULL<<20),@"parallel_enabled":@NO,
+       @"reason":@"Embedded Clang/LLD and build state remain serialized; advisory capacity is not a measured safe limit."};
     if(self.checkpointLimit)report[@"checkpoint_limit"]=@(self.checkpointLimit);
     NSTimeInterval started=pi.systemUptime;
     NSDictionary *processStart=RKSampleProcess();report[@"process_start"]=processStart;RKRecordMemorySample(report,processStart);
@@ -447,12 +459,100 @@ static int stage(NSString *name, NSMutableDictionary *report, NSURL *url,int (^w
     dispatch_async(dispatch_get_main_queue(),^{self.busy=NO;self.checkpointLimit=0;self.stopButton.hidden=YES;self.navigationItem.rightBarButtonItem.enabled=YES;self.statusLabel.text=ipa?@"Build complete.":(stopped?@"Build stopped.":@"Build failed.");self.selectButton.enabled=YES;self.localSDKButton.enabled=YES;self.buildButton.enabled=YES;self.projectButton.enabled=YES;self.ipa=ipa;[self.exportButton setTitle:([ipa.pathExtension isEqualToString:@"a"]?@"Export static library (.a)":@"Export IPA") forState:UIControlStateNormal];self.exportButton.enabled=ipa!=nil;self.lastLog=[fm fileExistsAtPath:logURL.path]?logURL:nil;self.lastReport=[fm fileExistsAtPath:reportURL.path]?reportURL:nil;self.diagnosticsButton.enabled=self.lastLog||self.lastReport;[self append:result?:@"Build failed"];if(diagnostics.length)[self append:diagnostics];[self append:[@"Full log: " stringByAppendingString:logURL.path]];});
  }
 }
+// Keep original canonical files unchanged (retention and journal readers depend on them).
+// Each shared copy is named by project and full run UUID. Only export known regular files.
+- (void)shareDiagnosticsForRun:(NSURL *)run {
+    if(self.busy||!run)return;
+    NSURL *reportURL=RKProjectChild(run,@"report.json",NO);
+    NSDictionary *attrs=reportURL?[NSFileManager.defaultManager attributesOfItemAtPath:reportURL.path error:NULL]:nil;
+    NSData *data=attrs&&[attrs[NSFileSize] unsignedLongLongValue]<=16ULL*1024*1024?[NSData dataWithContentsOfURL:reportURL]:nil;
+    id raw=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+    NSDictionary *report=[raw isKindOfClass:NSDictionary.class]?raw:@{};
+    id manifest=report[@"manifest"];
+    id candidate=[manifest isKindOfClass:NSDictionary.class]?manifest[@"name"]:nil;
+    if(![candidate isKindOfClass:NSString.class])candidate=report[@"project_folder"];
+    if(![candidate isKindOfClass:NSString.class])candidate=@"Build";
+    NSMutableString *label=[NSMutableString string];
+    NSString *name=candidate;
+    for(NSUInteger i=0;i<MIN(name.length,48);i++){
+        unichar c=[name characterAtIndex:i];
+        BOOL valid=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_';
+        [label appendFormat:@"%C",valid?c:(unichar)'_'];
+    }
+    if(!label.length)[label appendString:@"Build"];
+    NSString *timestamp=@"";
+    id started=report[@"started"];
+    if([started isKindOfClass:NSString.class]&&
+       [started rangeOfString:@"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+]0000$" options:NSRegularExpressionSearch].location!=NSNotFound){
+        timestamp=[[[started substringToIndex:19] stringByReplacingOccurrencesOfString:@" " withString:@"T"] stringByReplacingOccurrencesOfString:@":" withString:@"-"];
+        timestamp=[timestamp stringByAppendingString:@"Z-"];
+    }
+    NSString *prefix=[NSString stringWithFormat:@"%@-%@%@",label,timestamp,run.lastPathComponent];
+    NSURL *temp=[[NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES]
+        URLByAppendingPathComponent:[@"rk-share-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSError *error=nil;
+    if(![fm createDirectoryAtURL:temp withIntermediateDirectories:NO attributes:nil error:&error]){
+        [self append:@"Cannot create diagnostic export."];return;
+    }
+    NSMutableArray *files=[NSMutableArray array];
+    for(NSString *file in @[@"report.json",@"build.log",@"stages.ndjson"]){
+        NSURL *source=RKProjectChild(run,file,NO);
+        if(!source)continue;
+        NSURL *destination=[temp URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@",prefix,file]];
+        if(![fm copyItemAtURL:source toURL:destination error:&error]){
+            [fm removeItemAtURL:temp error:NULL];[self append:@"Cannot copy diagnostics."];return;
+        }
+        [files addObject:destination];
+    }
+    if(!files.count){[fm removeItemAtURL:temp error:NULL];[self append:@"No diagnostics found."];return;}
+    UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+    a.popoverPresentationController.sourceView=self.diagnosticsButton;
+    a.completionWithItemsHandler=^(UIActivityType type,BOOL completed,NSArray *returned,NSError *error){
+        [NSFileManager.defaultManager removeItemAtURL:temp error:NULL];
+    };
+    [self presentViewController:a animated:YES completion:nil];
+}
 - (void)exportDiagnostics {
-    NSMutableArray *files=[NSMutableArray array];if(self.lastReport)[files addObject:self.lastReport];if(self.lastLog)[files addObject:self.lastLog];
-    NSURL *journal=[[(self.lastReport?:self.lastLog) URLByDeletingLastPathComponent] URLByAppendingPathComponent:@"stages.ndjson"];
-    if(journal&&[NSFileManager.defaultManager fileExistsAtPath:journal.path])[files addObject:journal];
-    if(!files.count)return;
-    UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];a.popoverPresentationController.sourceView=self.diagnosticsButton;[self presentViewController:a animated:YES completion:nil];
+    [self shareDiagnosticsForRun:(self.lastReport?:self.lastLog).URLByDeletingLastPathComponent];
+}
+// History exports do not change the currently selected IPA or clear the cache.
+// Only completed UUID folders are eligible; interrupted runs remain in Files.
+- (void)showBuildHistory {
+    if(self.busy)return;
+    NSURL *documents=[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    NSURL *builds=RKProjectChild(documents,@"Builds",YES);
+    NSArray *ids=RKOldBuildFolders(builds,0,nil);
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Build history"
+        message:ids.count?@"Select one of the newest 10 finished builds to export its diagnostics.":@"No finished builds yet."
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak RKController *weakSelf=self;
+    for(NSUInteger i=0;i<MIN(ids.count,10);i++){
+        NSString *runID=ids[i];
+        NSURL *run=RKProjectChild(builds,runID,YES);
+        NSURL *reportURL=run?RKProjectChild(run,@"report.json",NO):nil;
+        NSDictionary *attrs=reportURL?[NSFileManager.defaultManager attributesOfItemAtPath:reportURL.path error:NULL]:nil;
+        NSData *data=attrs&&[attrs[NSFileSize] unsignedLongLongValue]<=16ULL*1024*1024?[NSData dataWithContentsOfURL:reportURL]:nil;
+        id raw=data?[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL]:nil;
+        if(![raw isKindOfClass:NSDictionary.class])continue;
+        id manifest=raw[@"manifest"];
+        id name=[manifest isKindOfClass:NSDictionary.class]?manifest[@"name"]:nil;
+        if(![name isKindOfClass:NSString.class])name=raw[@"project_folder"];
+        if(![name isKindOfClass:NSString.class])name=@"Build";
+        id date=raw[@"started"];
+        NSString *when=[date isKindOfClass:NSString.class]&&[date length]>=16?[date substringToIndex:16]:@"unknown time";
+        NSString *label=[NSString stringWithFormat:@"%@ · %@ · %@ · %@",name,when,raw[@"status"]?:@"unknown",[runID substringToIndex:8]];
+        [a addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *action){
+            RKController *controller=weakSelf;
+            if(!controller||controller.busy)return;
+            NSURL *chosen=RKProjectChild(builds,runID,YES);
+            if(controller.presentedViewController)
+                [controller dismissViewControllerAnimated:YES completion:^{[controller shareDiagnosticsForRun:chosen];}];
+            else [controller shareDiagnosticsForRun:chosen];
+        }]];
+    }
+    [a addAction:[UIAlertAction actionWithTitle:@"Done" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 - (void)exportIPA {
     if(!self.ipa)return;UIActivityViewController *a=[[UIActivityViewController alloc] initWithActivityItems:@[self.ipa] applicationActivities:nil];a.popoverPresentationController.sourceView=self.exportButton;[self presentViewController:a animated:YES completion:nil];
