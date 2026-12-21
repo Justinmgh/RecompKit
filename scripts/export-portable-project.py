@@ -203,7 +203,15 @@ def plan(root, extra=(), checker=None, generated_spec=None):
     inv.add(MANIFEST, "file")
     for p in gen_paths:
         inv.add(p, "file")
-    for p in sources + archives:
+    forced = list_field(manifest, "forced_includes", 32)
+    for target in manifest.get("library_targets", []):
+        target_forced = list_field(target, "forced_includes", 32)
+        effective = [p.casefold() for p in forced + target_forced]
+        if len(effective) > 32 or len(set(effective)) != len(effective):
+            raise ValueError("invalid effective forced includes")
+        for p in target_forced:
+            inv.add(p, "file")
+    for p in sources + archives + forced:
         inv.add(p, "file")
     for p in includes + frameworks:
         inv.add(p, "dir")
