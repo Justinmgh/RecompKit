@@ -97,9 +97,23 @@ def plan(codemodel, config, app):
             if source in owners: blockers.append(f"{source}: compiled in multiple targets; manual review required")
             owners[source]=r["name"]
         if not r["compiled_sources"]: blockers.append(f'{r["name"]}: no compiled sources')
+    source_count=sum(len(r["compiled_sources"]) for r in records.values())
+    if source_count>2048: blockers.append("more than 2048 total compiled sources")
+    for ident,r in records.items():
+        if ident!=root and len(r["compiled_sources"])>512:
+            blockers.append(f'{r["name"]}: more than 512 archive members')
+    # Explicit, still-reviewable CLI dependency suggestions for the converter.
+    target_deps=[]
+    for ident in reversed(ordered):
+        if ident==root: continue
+        r=records[ident]
+        names=[records[d]["name"] for d in r["dependencies"] if d!=root]
+        if names and SAFE_NAME.fullmatch(r["name"]) and all(SAFE_NAME.fullmatch(n) for n in names):
+            target_deps.append(r["name"]+"="+",".join(names))
     # Reversed postorder places dependents before dependencies; not proof of actual link order.
     return {"schema":1,"status":"blocked" if blockers else "needs_compile_and_link_review",
-        "configuration":config,"app":app,"targets":[records[i] for i in reversed(ordered)],
+        "configuration":config,"app":app,"total_compiled_sources":source_count,
+        "candidate_target_deps":target_deps,"targets":[records[i] for i in reversed(ordered)],
         "archive_order_candidate":[records[i]["name"] for i in reversed(ordered) if i!=root],
         "blockers":blockers,"limitations":["Dependency edges may be build-order-only; inspect link fragments and actual link requirements.",
         "Paths and generated files are inventory only; run preflight-cmake-project.py against the same configuration.",
