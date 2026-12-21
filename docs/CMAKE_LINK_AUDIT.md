@@ -39,3 +39,49 @@ Local regression:
 
 These tests use synthetic target JSON; real CMake-generated iOS target replies,
 full repository regressions and on-device linking remain unverified.
+
+## Combined project preflight (Build 11)
+
+When the compile database and File API target JSON come from the same
+configured build, combine the existing compile audit with source-set checking
+and the link inventory:
+
+    python3 scripts/preflight-cmake-project.py /path/to/portable-project \
+      /path/to/build/compile_commands.json /path/to/target-Sample-Release.json \
+      --name Sample --bundle-id dev.example.sample \
+      --library-target 'Engine=engine/*' --per-target-settings \
+      --library-target-json 'Engine=/path/to/target-Engine-Release.json'
+
+Use matching converter options (`--framework`, `--static-library`,
+`--resource`, `--exclude`, `--target-deps`, `--library-target`,
+`--per-target-settings`). If the CMake top-level source directory is inside
+the portable root, specify it with `--cmake-source-root`. Paths in File API
+source entries are relative to that CMake source directory or absolute, as
+specified by the [CMake File API documentation](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html).
+Explicit `--library-target-json NAME=PATH` entries cross-check the compiled
+source sets of selected STATIC_LIBRARY targets against the corresponding
+manifest groups; omitted groups remain unverified. Dependency IDs are not
+used to infer transitive links or target assignments.
+
+The combined JSON contains compile blockers, ordered linker inputs, explicitly
+listed generated sources/headers and their availability inside the portable
+root, plus missing/extra translation units. It refuses missing or symlinked
+generated inputs, mismatched source sets and unsupported compile options.
+The command never generates files or executes CMake or compile commands.
+It deliberately does not resolve or validate library ABI, framework contents,
+unlisted generated headers, source freshness, resource contents or signing.
+
+Exit 2 means a blocker or malformed input; a structured report is emitted for
+detected compatibility blockers, while malformed JSON/metadata is reported on
+stderr. Exit 0 means compile and source-set checks found no blocking issue
+in the supplied records; link/device review is still required. There is no
+"ready to build" or "device compatible" result.
+
+Regression check:
+
+    python3 -m unittest discover -s tests -p 'test_preflight_cmake_project.py' -v
+
+Coverage includes independent library target mismatches, missing generated
+headers, source-root remapping, CLI exit codes and unchanged project files.
+Synthetic inputs only; a real CMake-generated iOS project remains necessary
+before first device acceptance.
