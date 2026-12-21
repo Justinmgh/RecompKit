@@ -211,6 +211,38 @@ int main(int argc,char **argv){
             NSArray *badTargets=@[@{@"name":@"Core",@"sources":@[@"t.c"],@"optimization":@3},@{@"name":@"Core",@"sources":@[@"t.c"],@"include_dirs":@[@"../x"]},
                 @{@"name":@"Core",@"sources":@[@"t.c"],@"defines":@{@"bad-key":@"x"}},@{@"name":@"Core",@"sources":@[@"t.c"],@"flags":@[@"-x"]}];
             for(NSDictionary *bad in badTargets){v2[@"library_targets"]=@[bad];writeManifest(root,v2);check(!RKLoadProjectManifest(root,&why),"reject invalid schema 2 target");}
+            // Build 11: bounded native settings and target inheritance.
+            writeText([root URLByAppendingPathComponent:@"forced.h"],@"#define FORCED 7\n");
+            writeText([root URLByAppendingPathComponent:@"extra/target.h"],@"#define TARGET 2\n");
+            NSMutableDictionary *extended=[d mutableCopy];
+            extended[@"schema"]=@2;
+            extended[@"forced_includes"]=@[@"forced.h"];
+            extended[@"compiler_options"]=@[@"-fwrapv",@"-fno-strict-aliasing"];
+            extended[@"system_libraries"]=@[@"z",@"sqlite3"];
+            extended[@"weak_frameworks"]=@[@"Metal"];
+            extended[@"library_targets"]=@[@{@"name":@"Core",@"sources":@[@"t.c"],
+                @"forced_includes":@[@"extra/target.h"],@"compiler_options":@[]}];
+            writeManifest(root,extended);
+            NSDictionary *ext=RKLoadProjectManifest(root,&why);
+            check(ext&&[ext[@"forced_includes"] isEqual:@[@"forced.h"]]&&
+                [ext[@"compiler_options"] count]==2&&[ext[@"system_libraries"] count]==2&&
+                [ext[@"weak_frameworks"] isEqual:@[@"Metal"]]&&
+                [ext[@"library_targets"][0][@"compiler_options"] isEqual:@[]],"extended schema 2 settings");
+            for(NSDictionary *bad in @[
+                @{@"forced_includes":@[@"missing.h"]},@{@"forced_includes":@[@"../forced.h"]},
+                @{@"forced_includes":@[@"extra"]},@{@"forced_includes":@[@"forced.h",@"forced.h"]},
+                @{@"compiler_options":@[@"-fplugin=evil"]},@{@"compiler_options":@[@"-fwrapv",@"-fwrapv"]},
+                @{@"system_libraries":@[@"-lSystem"]},@{@"system_libraries":@[@"z",@"z"]},
+                @{@"weak_frameworks":@[@"UIKit"]},@{@"weak_frameworks":@[@"Metal",@"metal"]},
+                @{@"schema":@1},@{@"product_type":@"static_library",@"library_targets":@[]},
+                @{@"library_targets":@[@{@"name":@"Core",@"sources":@[@"t.c"],@"forced_includes":@[@"forced.h"]}]}
+            ]){
+                NSMutableDictionary *invalid=[extended mutableCopy];
+                [invalid addEntriesFromDictionary:bad];writeManifest(root,invalid);
+                check(!RKLoadProjectManifest(root,&why),"reject invalid extended settings");
+            }
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"forced.h"] error:NULL];
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"extra/target.h"] error:NULL];
             [d removeObjectForKey:@"library_targets"];
             [fm removeItemAtURL:[root URLByAppendingPathComponent:@"t.c"] error:NULL];
             // Resources: schema 2 app manifests only; safe relative files/directories.
