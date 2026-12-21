@@ -68,3 +68,25 @@ and history flows and real Apple SDK integration were not executable on
 the Linux host. The CMake CLI is not installed here; planner tests use
 controlled File API JSON fixtures rather than live CMake output.
 No cloud build or Copilot session is required. No runtime parallelism enabled.
+
+
+## Partial device acceptance — 2026-12-21
+
+User-provided report(7).json, build(7).log and stages(4).ndjson
+identify RecompKit 0.10.0 build 12, project RKExtended, run
+E0EFF401-FC9C-433C-AF4A-F899723ECBFF, started 21:43:16 UTC
+(22:43:16 CET). All 11 stages passed; 22 journal records with finish steps
+matching the report. Wall time 0.488886 s, 3/3 translation units, 2 cache
+hits (app/check.cpp and app/main.mm), 1 miss and 1 write (core/core.cpp).
+Core archive regenerated and ARM64 executable linked, validated and packaged.
+Justin reports that the first run accidentally used RK_CORE=3. Thus
+the order of header values is reversed relative to the original test plan;
+the observed cache pattern is correct for a previously uncached Core header
+variant regardless of whether it is 2 or 3. Exact current header contents
+and the signed runtime result of this specific run remain unverified.
+
+New report metadata run_id and project_folder present; execution_policy
+effective_workers=1, parallel_enabled=false, advisory_worker_limit=4,
+available-memory sample 12856589304 bytes. This is not a measured safe
+parallel worker limit. Warm 3/3 hit run, history selection, unique export
+filenames, standalone self-test 84 and specific output launch remain open.
