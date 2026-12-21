@@ -1,0 +1,54 @@
+import importlib.util
+import json
+import pathlib
+import tempfile
+import unittest
+
+spec=importlib.util.spec_from_file_location("planner",pathlib.Path(__file__).resolve().parents[1]/"scripts/plan-cmake-import.py")
+planner=importlib.util.module_from_spec(spec); spec.loader.exec_module(planner)
+class ImportPlan(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.root=pathlib.Path(self.temp.name)
+        self.refs=[]
+        self.target("App","EXECUTABLE",["Engine","Data"],"app.cpp")
+        self.target("Engine","STATIC_LIBRARY",["Data"],"engine.cpp")
+        self.target("Data","STATIC_LIBRARY",[],"data.cpp")
+        self.model()
+    def write(self,name,data):
+        (self.root/name).write_text(json.dumps(data))
+    def target(self,name,kind,deps,source):
+        filename=name+".json"
+        if not any(r["id"]==name for r in self.refs):
+            self.refs.append({"name":name,"id":name,"jsonFile":filename})
+        self.write(filename,{"id":name,"name":name,"type":kind,"dependencies":[{"id":d} for d in deps],
+             "compileGroups":[{}],"sources":[{"path":source,"compileGroupIndex":0}]})
+    def model(self):
+        self.write("model.json",{"kind":"codemodel","version":{"major":2},"configurations":[{"name":"Release","targets":self.refs}]})
+    def plan(self,config="Release"):
+        return planner.plan(self.root/"model.json",config,"App")
+    def test_dependency_order(self):
+        p=self.plan()
+        self.assertEqual(p["archive_order_candidate"],["Engine","Data"])
+        self.assertEqual(p["status"],"needs_compile_and_link_review")
+    def test_unknown_config(self):
+        with self.assertRaises(ValueError): self.plan("Debug")
+    def test_cycle(self):
+        self.target("Data","STATIC_LIBRARY",["Engine"],"data.cpp")
+        with self.assertRaisesRegex(ValueError,"cyclic"): self.plan()
+    def test_unsupported(self):
+        self.target("Data","SHARED_LIBRARY",[],"data.cpp")
+        self.assertEqual(self.plan()["status"],"blocked")
+    def test_missing_dependency(self):
+        self.target("Data","STATIC_LIBRARY",["Missing"],"data.cpp")
+        with self.assertRaisesRegex(ValueError,"unresolved"): self.plan()
+    def test_duplicate_source(self):
+        self.target("Data","STATIC_LIBRARY",[],"app.cpp")
+        self.assertEqual(self.plan()["status"],"blocked")
+    def test_bad_path(self):
+        self.refs[0]["jsonFile"]="../model.json";self.model()
+        with self.assertRaises(ValueError): self.plan()
+    def test_symlink(self):
+        (self.root/"Data.json").unlink()
+        (self.root/"Data.json").symlink_to(self.root/"Engine.json")
+        with self.assertRaises(ValueError): self.plan()
