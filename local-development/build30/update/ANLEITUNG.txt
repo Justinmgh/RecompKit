@@ -1,0 +1,9 @@
+RecompKit Build 30 (0.28.0) – Update von Build 29
+1. Update ZIP direkt in RecompKit 29 importieren.
+2. Projects > SelfHostProject-Build30 > Build project. IPA mit derselben
+   Bundle-ID und Signierung aktualisieren, nicht deinstallieren.
+3. Compiler self-test: erwartet 84.
+4. RKWorkspace30-Build30.zip direkt importieren und normal Build project wählen.
+5. Die einzige IPA exportieren, inklusive Frameworks signieren und installieren.
+Erwartet: Workspace PASS, ABI 30 / 30, Result 12934 / 12934.
+MoltenVK NOT SUPPLIED ist ohne eigenes kompatibles Framework normal.

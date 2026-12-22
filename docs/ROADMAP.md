@@ -1,3 +1,13 @@
+# Current direction (Build 30)
+
+- **Completed on iPad:** local compilation, app packaging, cache reuse, ZIP updates and native framework loading.
+- **Next:** validate the Build 30 dependency workspace on iPad (ABI 30, result 12934), including repeat builds.
+- **Afterwards:** improve project import and larger-project reliability, then validate optional MoltenVK on real hardware. Full on-device CMake execution is not yet supported.
+
+See the [local development sources](../local-development/README.md) for the current snapshot. The following roadmap documents the earlier bootstrap milestones.
+
+---
+
 # Milestones
 0. Verify embedded LLVM and license; pin dependency.
 1. **Passed (2026-12-19, v0.2.1 build 4):** device bootstrap, direct local SDK folder access, four-language build, Mach-O, exported IPA, signed launch confirmed by tester. 14/14 suite steps passed in 1.54 s. Airplane-mode/JIT-toggle state was not independently recorded.

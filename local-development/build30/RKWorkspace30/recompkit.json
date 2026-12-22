@@ -1,0 +1,38 @@
+{
+  "schema": 2,
+  "name": "RKWorkspace30",
+  "bundle_id": "dev.recompkit.rkworkspace30",
+  "version": "1.0",
+  "build": "30",
+  "sources": [
+    "app/main.mm"
+  ],
+  "optimization": "2",
+  "product_type": "app",
+  "frameworks": [
+    "UIKit",
+    "Foundation"
+  ],
+  "workspace_targets": [
+    {
+      "name": "RKThirtyEngine",
+      "depends_on": [
+        "RKThirtyBase"
+      ]
+    },
+    {
+      "name": "RKThirtyCore",
+      "depends_on": []
+    },
+    {
+      "name": "RKThirtyBase",
+      "depends_on": [
+        "RKThirtyCore"
+      ]
+    }
+  ],
+  "workspace_links": [],
+  "workspace_runtime": [
+    "RKThirtyEngine"
+  ]
+}

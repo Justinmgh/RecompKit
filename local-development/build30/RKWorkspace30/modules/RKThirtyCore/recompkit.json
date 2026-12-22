@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "name": "RKThirtyCore",
+  "bundle_id": "dev.recompkit.rkthirtycore",
+  "version": "1.0",
+  "build": "30",
+  "sources": [
+    "core.cpp"
+  ],
+  "optimization": "2",
+  "product_type": "static_library",
+  "frameworks": []
+}

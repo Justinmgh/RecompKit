@@ -1,0 +1,38 @@
+{
+  "format": "recompkit-update-v1",
+  "base_build": "29",
+  "base_manifest_sha256": "8ddcef90bbcc533b99ac4970973ca8699c8049c056a34fc5bb1090fa70df6a9c",
+  "manifest_sha256": "57fb5d5b6ab4b7b07e5c30a4c63ec7a85c637d4a67f39aaf26c3505aa18b0c7c",
+  "files": [
+    {
+      "path": "src/rk_project.m",
+      "sha256": "9c2298a6887bba7ae0254339947f716ee787681d66df2d63cbecfd609c4a6db6",
+      "base_sha256": "73b9f586ae5dc8850c48dcec0e378942b37dac7354587f8cd741be011508ae21"
+    },
+    {
+      "path": "src/rk_project_build.h",
+      "sha256": "5ab2f93cd2adf695b79305a23eb2c2ee8af11d8cbddbdeef24e8ebf702ee3007",
+      "base_sha256": "0e2500f094ecca66ff37f717fd0079f546bf94a03bc29670dd28b6458fe92f0c"
+    },
+    {
+      "path": "src/main.m",
+      "sha256": "7912af3e336d576489f8acc00f5b02d422226c77ef3f1c03d87937c9fefdec24",
+      "base_sha256": "a330788fc1d5b9ef337652917aafdee552ff2e8e97a8fa58b970026d3be923c1"
+    },
+    {
+      "path": "src/rk_workspace.h",
+      "sha256": "ed56be601875a78373e71ff8e0444dcc199e64b1fde0c9394aa78e170c29b84f",
+      "base_sha256": "b8542af188baa08ddf9bdc6772001613cdb0c22cadfde575e0dcb2ae48896240"
+    },
+    {
+      "path": "src/rk_graph.h",
+      "sha256": "9662142904433628f9869308bd84834832ecc500fa2bf92bfbc00eaeca15b2cb",
+      "base_sha256": null
+    },
+    {
+      "path": "src/rk_workspace_graph.h",
+      "sha256": "ac350ae7d18baec31c4a28d514d3a2cb62eb1e5687adc4e948efea1de515b8a2",
+      "base_sha256": null
+    }
+  ]
+}

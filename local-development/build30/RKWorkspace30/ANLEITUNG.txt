@@ -1,0 +1,10 @@
+RKWorkspace30 – direkt als ZIP in Build 30 importieren.
+Projects > RKWorkspace30 > Build project. Kein manuelles Einbinden.
+Erwartete Reihenfolge: RKThirtyCore (a), RKThirtyBase (framework), RKThirtyEngine (framework), App.
+Exportiere IPA, signiere wie gewohnt inklusive Frameworks, installiere.
+Erwartet: Workspace: PASS, ABI 30 / 30, Result 12934 / 12934.
+Vulkan NOT SUPPLIED ist ohne MoltenVK normal.
+Optional nach erfolgreicher Abnahme: eigenes kompatibles MoltenVK.framework
+unter Vendor ablegen und recompkit-vulkan.json als recompkit.json verwenden
+(Original sichern). Neu bauen und signieren. Erwartet: INSTANCE + DEVICE
+ENUMERATION PASS mit mindestens einem Gerät. Kein Vulkan-Renderingtest.

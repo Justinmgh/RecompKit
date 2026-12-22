@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "name": "RKThirtyEngine",
+  "bundle_id": "dev.recompkit.rkthirtyengine",
+  "version": "1.0",
+  "build": "30",
+  "sources": [
+    "engine.cpp"
+  ],
+  "optimization": "2",
+  "product_type": "framework",
+  "frameworks": [
+    "Foundation"
+  ],
+  "compiler_options": [
+    "-fPIC",
+    "-ffp-contract=off"
+  ]
+}
